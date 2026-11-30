@@ -3,3 +3,22 @@ out/
 .idea/
 .vscode/
 .DS_Store
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+.envrc
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+secrets/
+.secrets/
+credentials.json
+*service-account*.json
+application-local.*
+application-secrets.*
+application-private.*
