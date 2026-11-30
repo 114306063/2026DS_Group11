@@ -1,5 +1,6 @@
 package com.example.moogle.service;
 
+import com.example.moogle.model.SearchCandidate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -22,6 +23,10 @@ public class TavilySearchService {
     private String apiKey;
 
     private final RestTemplate restTemplate = new RestTemplate();
+
+    public List<SearchCandidate> searchCandidates(String query) {
+        throw new UnsupportedOperationException("searchCandidates is not implemented");
+    }
 
     @SuppressWarnings("unchecked")
     public Map<String, String> search(String query) {
