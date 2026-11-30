@@ -1,0 +1,5 @@
+[
+  {"title":"Example Lyrics","url":"https://example.com/song","description":"Mock: highest site score","originalRank":2,"pageScore":20.0,"siteScore":24.0,"partial":false},
+  {"title":"Example Lyrics","url":"https://example.org/song","description":"Mock: same title, different URL","originalRank":1,"pageScore":16.0,"siteScore":16.0,"partial":true},
+  {"title":"Example Album","url":"https://example.net/album","description":"Mock: tied site score, later original rank","originalRank":3,"pageScore":14.0,"siteScore":16.0,"partial":false}
+]
