@@ -1,79 +1,106 @@
 package com.example.moogle.service;
 
 import com.example.moogle.model.SearchCandidate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.*;
 
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.net.SocketTimeoutException;
+import java.util.*;
 
 @Service
 public class TavilySearchService {
+    private final boolean enabled;
+    private final String apiKey;
+    private final RestTemplate client;
 
-    @Value("${tavily.enabled:false}")
-    private boolean enabled;
-
-    @Value("${tavily.apiKey:}")
-    private String apiKey;
-
-    private final RestTemplate restTemplate = new RestTemplate();
-
-    public List<SearchCandidate> searchCandidates(String query) {
-        throw new UnsupportedOperationException("searchCandidates is not implemented");
+    @Autowired
+    public TavilySearchService(@Value("${tavily.enabled:false}") boolean enabled,
+                               @Value("${tavily.apiKey:}") String apiKey) {
+        this(enabled, apiKey, clientWithTimeouts());
     }
 
-    @SuppressWarnings("unchecked")
-    public Map<String, String> search(String query) {
-        Map<String, String> results = new LinkedHashMap<>();
+    TavilySearchService(boolean enabled, String apiKey, RestTemplate client) {
+        this.enabled = enabled;
+        this.apiKey = apiKey;
+        this.client = client;
+    }
 
-        if (!enabled) {
-            return results;
+    private static RestTemplate clientWithTimeouts() {
+        var factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(3000);
+        factory.setReadTimeout(5000);
+        return new RestTemplate(factory);
+    }
+
+    // The integration layer can distinguish the three failures without parsing messages.
+    static class SearchFailure extends RuntimeException {
+        final HttpStatus status;
+        SearchFailure(HttpStatus status) {
+            super(status.getReasonPhrase());
+            this.status = status;
         }
+    }
 
+    private List<?> results(String query) {
+        if (!enabled || apiKey.isBlank()) {
+            throw new SearchFailure(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(apiKey);
+        var request = new HttpEntity<>(Map.of("query", query, "max_results", 10), headers);
         try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBearerAuth(apiKey);
-
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("query", query);
-            body.put("max_results", 10);
-
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
-
-            ResponseEntity<Map> resp = restTemplate.postForEntity(
-                    "https://api.tavily.com/search", request, Map.class);
-            Map<String, Object> respBody = resp.getBody();
-            if (respBody == null) {
-                return results;
+            Map<?, ?> body = client.postForObject("https://api.tavily.com/search", request, Map.class);
+            if (body != null && body.get("results") instanceof List<?> items) {
+                return items;
             }
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 504 || e.getStatusCode().value() == 408) {
+                throw new SearchFailure(HttpStatus.GATEWAY_TIMEOUT);
+            }
+        } catch (RestClientException e) {
+            if (e.getMostSpecificCause() instanceof SocketTimeoutException) {
+                throw new SearchFailure(HttpStatus.GATEWAY_TIMEOUT);
+            }
+        }
+        throw new SearchFailure(HttpStatus.BAD_GATEWAY);
+    }
 
-            Object itemsObj = respBody.get("results");
-            if (itemsObj instanceof List) {
-                for (Object itemObj : (List<?>) itemsObj) {
-                    if (itemObj instanceof Map) {
-                        Map<String, Object> item = (Map<String, Object>) itemObj;
-                        Object titleObj = item.get("title");
-                        Object urlObj = item.get("url");
-                        String title = titleObj == null ? null : titleObj.toString();
-                        String url = urlObj == null ? null : urlObj.toString();
-                        if (title != null && !title.isEmpty() && url != null && !url.isEmpty()) {
-                            results.put(title, url);
-                        }
-                    }
+    public List<SearchCandidate> searchCandidates(String query) {
+        List<?> raw = results(query);
+        var candidates = new ArrayList<SearchCandidate>();
+        var seen = new HashSet<String>();
+        for (int i = 0; i < Math.min(10, raw.size()); i++) {
+            if (!(raw.get(i) instanceof Map<?, ?> row) || !(row.get("url") instanceof String url)) continue;
+            var canonical = CrawlUrls.canonical(url);
+            if (canonical != null && seen.add(canonical.toASCIIString())) {
+                candidates.add(new SearchCandidate(string(row.get("title")), url,
+                        string(row.get("content")), i + 1));
+            }
+        }
+        return List.copyOf(candidates);
+    }
+
+    private static String string(Object value) {
+        return value instanceof String text ? text : "";
+    }
+
+    public Map<String, String> search(String query) {
+        var legacy = new LinkedHashMap<String, String>();
+        try {
+            for (Object item : results(query)) {
+                if (item instanceof Map<?, ?> row && !string(row.get("title")).isEmpty()
+                        && !string(row.get("url")).isEmpty()) {
+                    legacy.put(string(row.get("title")), string(row.get("url")));
                 }
             }
-        } catch (Exception e) {
-            // API 失敗(金鑰錯誤、額度用完、網路問題)時當作沒有結果
-            System.err.println("Tavily 呼叫失敗: " + e.getMessage());
+        } catch (SearchFailure ignored) {
+            // The original endpoint represents upstream errors as an empty map.
         }
-
-        return results;
+        return legacy;
     }
 }
