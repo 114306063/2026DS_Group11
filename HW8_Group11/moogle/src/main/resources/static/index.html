@@ -94,13 +94,15 @@
     display: grid; place-items: center;
     background: radial-gradient(circle, var(--bg) 0 4px, var(--pink) 5px 12px, #15102e 13px);
   }
-  .disc svg { width: 14px; height: 14px; fill: var(--text); margin-left: 2px; }
   .info { min-width: 0; }
-  .track a {
+  .track-title {
     display: block; color: var(--text); font-weight: 700; font-size: 17px; text-decoration: none;
+    overflow-wrap: anywhere;
   }
   .track a:hover { color: var(--amber); text-decoration: underline; }
   .host { margin-top: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+
+  .summary { margin-top: 4px; overflow-wrap: anywhere; }
 
   /* 載入中:等化器 */
   .eq { display: flex; justify-content: center; align-items: flex-end; gap: 5px; height: 36px; }
@@ -148,97 +150,135 @@
   const record = document.getElementById('record');
   const statusBox = document.getElementById('status');
   const resultsBox = document.getElementById('results');
-
-  function setStatus(text) {
-    statusBox.innerHTML = '';
-    statusBox.textContent = text;
-  }
+  const ranked = new URLSearchParams(location.search).get('ranked') === '1';
+  const scoreFormat = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
+  let latestRequest = 0;
 
   function showLoading() {
-    resultsBox.innerHTML = '';
-    statusBox.textContent = '';
+    resultsBox.replaceChildren();
+    statusBox.textContent = '搜尋中…';
     const eq = document.createElement('div');
     eq.className = 'eq';
+    eq.setAttribute('aria-hidden', 'true');
     for (let i = 0; i < 4; i++) eq.appendChild(document.createElement('span'));
     statusBox.appendChild(eq);
     record.classList.add('spin');
+    resultsBox.setAttribute('aria-busy', 'true');
   }
 
-  function hostOf(url) {
-    try { return new URL(url).hostname.replace(/^www\./, ''); }
-    catch (e) { return url; }
+  function safeUrl(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+    } catch {
+      return null;
+    }
   }
 
-  function renderTrack(title, url) {
+  function addText(parent, className, value) {
+    const element = document.createElement('div');
+    element.className = className;
+    element.textContent = value;
+    parent.appendChild(element);
+  }
+
+  function renderTrack(result, index) {
     const row = document.createElement('div');
     row.className = 'track';
 
     const disc = document.createElement('div');
     disc.className = 'disc';
-    disc.innerHTML = '<svg viewBox="0 0 10 12" aria-hidden="true"><path d="M0 0l10 6-10 6z"/></svg>';
+    if (ranked) {
+      disc.textContent = index + 1;
+      disc.setAttribute('aria-label', '第 ' + (index + 1) + ' 名');
+    } else {
+      disc.textContent = '♪';
+      disc.setAttribute('aria-hidden', 'true');
+    }
 
     const info = document.createElement('div');
     info.className = 'info';
-
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = title;
-
-    const host = document.createElement('div');
-    host.className = 'host';
-    host.textContent = hostOf(url);
-
-    info.appendChild(a);
-    info.appendChild(host);
-    row.appendChild(disc);
-    row.appendChild(info);
+    const url = safeUrl(result.url);
+    const title = document.createElement(url ? 'a' : 'div');
+    title.className = 'track-title';
+    title.textContent = result.title || (url ? url.hostname : '未命名結果');
+    if (url) {
+      title.href = url.href;
+      title.target = '_blank';
+      title.rel = 'noopener noreferrer';
+    }
+    info.appendChild(title);
+    if (url) addText(info, 'host', url.hostname);
+    if (result.description) addText(info, 'summary', result.description);
+    if (ranked) {
+      addText(info, 'host', '網站分數 ' + scoreFormat.format(result.siteScore));
+      if (result.partial) addText(info, 'host', '部分資料未取得');
+    }
+    row.append(disc, info);
     return row;
   }
 
-  function doSearch(q) {
-    q = q.trim();
-    if (!q) {
-      resultsBox.innerHTML = '';
-      setStatus('請先輸入想找的歌手或歌名。');
-      return;
+  function parseResults(data) {
+    if (ranked) {
+      if (!Array.isArray(data) || !data.every(result => result
+          && typeof result.title === 'string' && typeof result.url === 'string'
+          && typeof result.description === 'string' && Number.isInteger(result.originalRank)
+          && Number.isFinite(result.pageScore) && Number.isFinite(result.siteScore)
+          && typeof result.partial === 'boolean')) {
+        throw new Error('排名結果格式錯誤');
+      }
+      return data;
     }
 
-    showLoading();
-
-    fetch('/api/search?q=' + encodeURIComponent(q))
-      .then(r => {
-        if (!r.ok) throw new Error('伺服器回應錯誤');
-        return r.json();
-      })
-      .then(data => {
-        const entries = Object.entries(data);
-        resultsBox.innerHTML = '';
-        if (entries.length === 0) {
-          setStatus('沒有找到結果,換個歌手、歌名或關鍵字試試。');
-          return;
-        }
-        setStatus('找到 ' + entries.length + ' 筆關於「' + q + '」的結果');
-        entries.forEach(([title, url]) => resultsBox.appendChild(renderTrack(title, url)));
-      })
-      .catch(err => {
-        console.error(err);
-        resultsBox.innerHTML = '';
-        setStatus('搜尋失敗,請確認伺服器已啟動後再試一次。');
-      })
-      .finally(() => record.classList.remove('spin'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)
+        || !Object.values(data).every(url => typeof url === 'string')) {
+      throw new Error('搜尋結果格式錯誤');
+    }
+    return Object.entries(data).map(([title, url]) => ({ title, url }));
   }
 
-  document.getElementById('searchForm').addEventListener('submit', e => {
-    e.preventDefault();
+  async function doSearch(q) {
+    q = q.trim();
+    const request = ++latestRequest;
+    if (q) showLoading();
+    try {
+      if (!q) {
+        resultsBox.replaceChildren();
+        statusBox.textContent = '請先輸入想找的歌手或歌名。';
+        return;
+      }
+
+      const endpoint = ranked ? '/api/search/ranked' : '/api/search';
+      const response = await fetch(endpoint + '?q=' + encodeURIComponent(q));
+      if (!response.ok) throw new Error('搜尋請求失敗');
+      const results = parseResults(await response.json());
+      if (request !== latestRequest) return;
+
+      statusBox.textContent = results.length
+        ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
+        : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
+      resultsBox.replaceChildren(...results.map(renderTrack));
+    } catch {
+      if (request !== latestRequest) return;
+      resultsBox.replaceChildren();
+      statusBox.textContent = '搜尋失敗，請稍後再試。';
+    } finally {
+      if (request === latestRequest) {
+        record.classList.remove('spin');
+        resultsBox.setAttribute('aria-busy', 'false');
+      }
+    }
+  }
+
+  document.getElementById('searchForm').addEventListener('submit', event => {
+    event.preventDefault();
     doSearch(document.getElementById('query').value);
   });
 
-  document.getElementById('chips').addEventListener('click', e => {
-    if (!e.target.classList.contains('chip')) return;
+  document.getElementById('chips').addEventListener('click', event => {
+    if (!event.target.classList.contains('chip')) return;
     const input = document.getElementById('query');
-    input.value = e.target.textContent;
+    input.value = event.target.textContent;
     doSearch(input.value);
   });
 </script>
