@@ -1,0 +1,135 @@
+package com.example.moogle.service;
+
+import org.junit.jupiter.api.Test;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class WebCrawlerTest {
+    final String origin = "https://music.example";
+    final List<String> requests = new ArrayList<>();
+    final Map<String, WebCrawler.Reply> pages = new HashMap<>();
+    final AtomicLong now = new AtomicLong(0);
+    final WebCrawler crawler = new WebCrawler((uri, deadline) -> {
+        assertEquals("music.example", uri.getHost());
+        requests.add(uri.getRawPath());
+        return pages.getOrDefault(uri.getRawPath(), reply(404, "text/plain", ""));
+    }, now::get);
+
+    static WebCrawler.Reply reply(int status, String type, String text) {
+        return new WebCrawler.Reply(status, type, "", text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    String fixture(String name) throws IOException {
+        try (var in = getClass().getResourceAsStream("/crawler/" + name)) {
+            return new String(Objects.requireNonNull(in).readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    void html(String path, String body) { pages.put(path, reply(200, "text/html", body)); }
+
+    @Test void treePreservesOrderAndPartialDataAndResetsPerCandidate() throws IOException {
+        pages.put("/robots.txt", reply(200, "text/plain", fixture("robots.txt")));
+        html("/", fixture("root.html"));
+        html("/a", "<a href='/'>Cycle</a>");
+        for (int i = 0; i < 2; i++) {
+            requests.clear();
+            var result = crawler.crawl(origin);
+            assertTrue(result.partial());
+            assertEquals("Song & artist", result.root().page().title());
+            assertTrue(result.root().page().bodyText().contains("歌詞"));
+            assertFalse(result.root().page().bodyText().matches(".*(secret|hidden).*"));
+            assertEquals(1, result.root().children().size());
+            assertTrue(result.root().children().get(0).children().isEmpty());
+            assertEquals(List.of("/robots.txt", "/", "/a"), requests);
+        }
+    }
+
+    @Test void limitsDepthAndTotalRequestsIncludingRobots() {
+        for (String root : List.of("", "a", "b", "c")) {
+            StringBuilder links = new StringBuilder();
+            for (String letter : List.of("a", "b", "c")) {
+                links.append("<a href='/").append(root).append(letter).append("'>song</a>");
+                html("/" + root + letter, "<a href='/deeper'>more</a>");
+            }
+            html("/" + root, links.toString());
+        }
+        var result = crawler.crawl(origin);
+        assertTrue(result.partial());
+        assertEquals(10, requests.size());
+        assertFalse(requests.contains("/deeper"));
+    }
+
+    @Test void validatesRedirectBeforeAccessAndChecksTargetRobots() {
+        for (String location : List.of("https://other.example/x", "/blocked", "/")) {
+            requests.clear();
+            pages.put("/robots.txt", reply(200, "text/plain", "User-agent: *\nDisallow: /blocked"));
+            pages.put("/", new WebCrawler.Reply(302, "", location, new byte[0]));
+            var result = crawler.crawl(origin);
+            assertTrue(result.partial());
+            assertNull(result.root());
+            assertEquals(List.of("/robots.txt", "/"), requests);
+        }
+        html("/final", "done");
+        pages.put("/", new WebCrawler.Reply(301, "", "/final", new byte[0]));
+        var ok = crawler.crawl(origin);
+        assertFalse(ok.partial());
+        assertEquals(origin + "/final", ok.root().page().url());
+    }
+
+    @Test void rejectsDeniedNonHtmlOversizedAndTimedOutPages() {
+        for (var response : List.of(reply(403, "text/html", ""), reply(200, "image/jpeg", ""),
+                new WebCrawler.Reply(200, "text/html", "", new byte[1048577]))) {
+            pages.put("/", response);
+            var result = crawler.crawl(origin);
+            assertTrue(result.partial());
+            assertNull(result.root());
+        }
+        var timeout = new WebCrawler((u, d) -> { throw new SocketTimeoutException(); }, now::get);
+        assertNull(timeout.crawl(origin).root());
+        requests.clear();
+        assertNull(crawler.crawl(origin, now.get()).root());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void sharedDeadlineExpiresDuringSecondCandidateAndKeepsFirstTree() {
+        AtomicLong clock = new AtomicLong();
+        var worker = new WebCrawler((uri, deadline) -> {
+            clock.incrementAndGet();
+            if (uri.getPath().equals("/robots.txt")) return reply(404, "text/plain", "");
+            return reply(200, "text/html", "<html><body>music</body></html>");
+        }, clock::get);
+        long commonDeadline = 4;
+        assertFalse(worker.crawl(origin + "/first", commonDeadline).partial());
+        var late = worker.crawl(origin + "/second", commonDeadline);
+        assertNull(late.root());
+        assertTrue(late.partial());
+    }
+
+    @Test void robotsFailureStopsBeforeRootAndRulesHonorBotAndSpecificPaths() {
+        pages.put("/robots.txt", reply(503, "text/plain", ""));
+        assertNull(crawler.crawl(origin).root());
+        assertEquals(List.of("/robots.txt"), requests);
+        var rules = CrawlRobots.parse("User-agent: *\nDisallow: /\nUser-agent: MoogleBot\nDisallow: /a*\nAllow: /abc$");
+        assertTrue(rules.allows(URI.create(origin + "/abc")));
+        assertFalse(rules.allows(URI.create(origin + "/abcd")));
+        assertTrue(rules.allows(URI.create(origin + "/b")));
+    }
+
+    @Test void validatesDnsAndUrlBeforeMakingAConnection() throws Exception {
+        var fetcher = new PublicPageFetcher(host -> new InetAddress[]{InetAddress.getByAddress(new byte[]{127,0,0,1})});
+        var protectedCrawler = new WebCrawler(fetcher, System::nanoTime);
+        for (String value : List.of(origin, "http://127.0.0.1", "file:///tmp/song", "http://user@music.example")) {
+            assertNull(protectedCrawler.crawl(value).root());
+        }
+        for (String addr : List.of("10.0.0.1", "169.254.169.254", "100.64.1.1", "192.168.1.1", "::1")) {
+            assertFalse(PublicPageFetcher.publicV4(InetAddress.getByName(addr)));
+        }
+        assertTrue(PublicPageFetcher.publicV4(InetAddress.getByName("93.184.215.14")));
+        assertEquals(origin + "/a?track=1", CrawlUrls.canonical("HTTPS://MUSIC.EXAMPLE:443/a?track=1#top").toString());
+    }
+}
