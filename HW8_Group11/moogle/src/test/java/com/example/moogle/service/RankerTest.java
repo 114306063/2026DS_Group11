@@ -7,14 +7,18 @@ import com.example.moogle.model.SearchResult;
 import com.example.moogle.model.WebNode;
 import com.example.moogle.model.WebPage;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -36,7 +40,7 @@ class RankerTest {
         SearchCandidate last = candidate("d", 3);
         when(search.searchCandidates("song")).thenReturn(List.of(last, tied, fallback, partial));
 
-        when(crawler.crawl(fallback.url())).thenReturn(new CrawlResult(null, true));
+        when(crawler.crawl(eq(fallback.url()), anyLong())).thenReturn(new CrawlResult(null, true));
         var fallbackPage = new WebPage(fallback.url(), fallback.title(), fallback.description(), List.of());
         when(pageRanker.calculateScore(fallbackPage, terms)).thenReturn(16.0);
         when(siteRanker.calculateTreeScore(new WebNode(fallbackPage, List.of()), terms)).thenReturn(16.0);
@@ -49,6 +53,12 @@ class RankerTest {
                 expected(fallback, 16, 16, true),
                 expected(tied, 14, 16, false),
                 expected(last, -3, -3, false));
+
+        var deadline = ArgumentCaptor.forClass(Long.class);
+        verify(crawler).crawl(eq(last.url()), deadline.capture());
+        verify(crawler).crawl(fallback.url(), deadline.getValue());
+        verify(crawler).crawl(partial.url(), deadline.getValue());
+        verify(crawler).crawl(tied.url(), deadline.getValue());
     }
 
     @Test
@@ -61,7 +71,7 @@ class RankerTest {
         var second = List.of(new Keyword("second", "core", 5));
         when(keywords.getKeywords("first")).thenReturn(first);
         when(keywords.getKeywords("second")).thenReturn(second);
-        when(crawler.crawl(candidate.url())).thenReturn(new CrawlResult(null, true));
+        when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(null, true));
         when(siteRanker.calculateTreeScore(any(), eq(first))).thenReturn(10.0);
         when(siteRanker.calculateTreeScore(any(), eq(second))).thenReturn(20.0);
 
@@ -81,11 +91,22 @@ class RankerTest {
         verifyNoInteractions(keywords, crawler, pageRanker, siteRanker);
     }
 
+    @Test
+    void preservesTheTypedStatusReportedByTavily() {
+        for (HttpStatus status : List.of(HttpStatus.BAD_GATEWAY, HttpStatus.GATEWAY_TIMEOUT,
+                HttpStatus.SERVICE_UNAVAILABLE)) {
+            when(search.searchCandidates(status.name())).thenThrow(new TavilySearchService.SearchFailure(status));
+            assertThatThrownBy(() -> ranker.rank(status.name()))
+                    .isInstanceOfSatisfying(Ranker.UpstreamFailure.class,
+                            failure -> assertThat(failure.status()).isEqualTo(status));
+        }
+    }
+
     private void actualPage(SearchCandidate candidate, List<Keyword> terms, double pageScore,
                             double siteScore, boolean partial) {
         var page = new WebPage(candidate.url(), "Actual title", "Actual body", List.of());
         var root = new WebNode(page, List.of());
-        when(crawler.crawl(candidate.url())).thenReturn(new CrawlResult(root, partial));
+        when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(root, partial));
         when(pageRanker.calculateScore(page, terms)).thenReturn(pageScore);
         when(siteRanker.calculateTreeScore(root, terms)).thenReturn(siteScore);
     }

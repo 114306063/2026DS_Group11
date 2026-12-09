@@ -9,6 +9,9 @@ import com.example.moogle.model.WebPage;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import org.springframework.http.HttpStatus;
 
 public class Ranker {
 
@@ -34,6 +37,7 @@ public class Ranker {
     }
 
     public List<SearchResult> rank(String query) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         List<SearchCandidate> candidates;
         try {
             candidates = search.searchCandidates(query);
@@ -46,13 +50,13 @@ public class Ranker {
 
         List<Keyword> queryKeywords = keywords.getKeywords(query);
         return candidates.stream()
-                .map(candidate -> score(candidate, queryKeywords))
+                .map(candidate -> score(candidate, queryKeywords, deadline))
                 .sorted(RESULT_ORDER)
                 .toList();
     }
 
-    private SearchResult score(SearchCandidate candidate, List<Keyword> queryKeywords) {
-        CrawlResult crawl = crawler.crawl(candidate.url());
+    private SearchResult score(SearchCandidate candidate, List<Keyword> queryKeywords, long deadline) {
+        CrawlResult crawl = crawler.crawl(candidate.url(), deadline);
         WebNode root = crawl.root();
         boolean partial = crawl.partial() || root == null;
         if (root == null) {
@@ -69,6 +73,11 @@ public class Ranker {
     public static final class UpstreamFailure extends RuntimeException {
         public UpstreamFailure(Throwable cause) {
             super(cause);
+        }
+
+        public HttpStatus status() {
+            return getCause() instanceof TavilySearchService.SearchFailure failure
+                    ? failure.status : HttpStatus.BAD_GATEWAY;
         }
     }
 }
