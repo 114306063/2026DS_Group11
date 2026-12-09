@@ -18,6 +18,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -30,7 +31,9 @@ class SearchControllerTest {
     private static final String RANKED = "/api/search/ranked";
     private final TavilySearchService search = mock(TavilySearchService.class);
     private final KeywordService keywords = mock(KeywordService.class);
-    private final WebCrawler crawler = mock(WebCrawler.class);
+    private final WebCrawler crawler = mock(WebCrawler.class, invocation ->
+            invocation.getMethod().getReturnType() == CrawlResult.class
+                    ? new CrawlResult(null, true) : RETURNS_DEFAULTS.answer(invocation));
     private final PageRanker page = mock(PageRanker.class);
     private final SiteRanker site = mock(SiteRanker.class);
     private final MockMvc mvc = mvc(true, "test-only", Optional.of(crawler));
@@ -82,8 +85,6 @@ class SearchControllerTest {
         var second = candidate("b", 2);
         when(search.searchCandidates("song")).thenReturn(List.of(second, first));
         when(keywords.getKeywords("song")).thenReturn(List.of());
-        when(crawler.crawl(first.url())).thenReturn(new CrawlResult(null, true));
-        when(crawler.crawl(second.url())).thenReturn(new CrawlResult(null, true));
         when(page.calculateScore(any(), eq(List.of()))).thenReturn(12.5);
         when(site.calculateTreeScore(any(), eq(List.of()))).thenReturn(12.5);
 

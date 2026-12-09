@@ -60,7 +60,10 @@ public class SearchController {
         try {
             return ResponseEntity.ok(ranker.orElseThrow().rank(query));
         } catch (Ranker.UpstreamFailure failure) {
-            if (isTimeout(failure)) {
+            if (failure.status() == HttpStatus.SERVICE_UNAVAILABLE) {
+                return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
+            }
+            if (failure.status() == HttpStatus.GATEWAY_TIMEOUT || isTimeout(failure)) {
                 return error(HttpStatus.GATEWAY_TIMEOUT, "SEARCH_TIMEOUT", "搜尋逾時，請稍後再試。");
             }
             return error(HttpStatus.BAD_GATEWAY, "SEARCH_FAILED", "搜尋失敗，請稍後再試。");
