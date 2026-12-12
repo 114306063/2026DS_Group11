@@ -20,9 +20,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 @RestController
 public class SearchController {
+
+    private static final Pattern BLANK_QUERY = Pattern.compile("\\s*", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final TavilySearchService tavilySearchService;
     private final Optional<Ranker> ranker;
@@ -87,7 +90,7 @@ public class SearchController {
     }
 
     private static boolean validQuery(String query) {
-        return !query.isEmpty() && query.codePointCount(0, query.length()) <= 200;
+        return query.codePointCount(0, query.length()) <= 200 && !BLANK_QUERY.matcher(query).matches();
     }
 
     private static ResponseEntity<Map<String, String>> invalidQuery() {

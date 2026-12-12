@@ -47,11 +47,13 @@ class SearchControllerTest {
 
     @Test
     void rejectsInvalidQueriesBeforeCallingDependencies() throws Exception {
-        mvc.perform(get(RANKED)).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
-        for (String query : List.of("   ", "a".repeat(201))) {
-            mvc.perform(get(RANKED).param("q", query)).andExpect(status().isBadRequest())
+        for (String endpoint : List.of(RANKED, "/api/search/suggestions")) {
+            mvc.perform(get(endpoint)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
+            for (String query : List.of("", "   ", "\u3000", "\u00A0\t\u3000", "a".repeat(201))) {
+                mvc.perform(get(endpoint).param("q", query)).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
+            }
         }
         verifyNoInteractions(search, keywords, crawler, page, site);
     }
