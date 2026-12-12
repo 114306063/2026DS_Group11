@@ -1,5 +1,6 @@
 [
-  {"title":"Example Lyrics","url":"https://example.com/song","description":"Mock: highest site score","originalRank":2,"pageScore":20.0,"siteScore":24.0,"partial":false},
-  {"title":"Example Lyrics","url":"https://example.org/song","description":"Mock: same title, different URL","originalRank":1,"pageScore":16.0,"siteScore":16.0,"partial":true},
-  {"title":"Example Album","url":"https://example.net/album","description":"Mock: tied site score, later original rank","originalRank":3,"pageScore":14.0,"siteScore":16.0,"partial":false}
+  {"title":"Example Lyrics","url":"https://example.com/song","description":"Mock: highest site score","originalRank":2,"pageScore":20,"siteScore":24,"partial":false,"scored":true,"tags":["內容完整"],"subPages":[{"title":"Example track","url":"https://example.com/track","depth":1,"pageScore":8}]},
+  {"title":"Example Lyrics","url":"https://example.org/song","description":"Mock: same title, different URL","originalRank":1,"pageScore":16,"siteScore":16,"partial":true,"scored":true,"tags":[],"subPages":[]},
+  {"title":"Example Album","url":"https://example.net/album","description":"Mock: tied site score, later original rank","originalRank":3,"pageScore":14,"siteScore":16,"partial":false,"scored":true,"tags":["內容完整"],"subPages":[{"title":"Example track","url":"https://example.net/track","depth":1,"pageScore":4}]},
+  {"title":"Example Live","url":"https://example.edu/live","description":"Mock: unavailable root","originalRank":4,"pageScore":null,"siteScore":null,"partial":true,"scored":false,"tags":[],"subPages":[]}
 ]
