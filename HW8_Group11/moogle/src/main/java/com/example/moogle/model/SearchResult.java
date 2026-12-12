@@ -1,12 +1,8 @@
 package com.example.moogle.model;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-
 import java.util.List;
 import java.util.Objects;
 
-// Keep the v1 response shape until the v1.1 ranked route is activated.
-@JsonIgnoreProperties({"scored", "tags", "subPages"})
 public record SearchResult(String title, String url, String description, int originalRank,
                            Double pageScore, Double siteScore, boolean partial,
                            boolean scored, List<String> tags, List<SubPageScore> subPages) {
