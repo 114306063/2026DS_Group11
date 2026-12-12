@@ -31,28 +31,34 @@ class RankerTest {
     private final Ranker ranker = new Ranker(search, keywords, crawler, pageRanker, siteRanker);
 
     @Test
-    void sortsAndScoresActualOrFallbackPagesWhilePreservingCandidateMetadata() {
+    void ranksScoredCandidatesBeforeMissingRootsAndFailures() {
         var terms = List.of(new Keyword("song", "core", 5));
         when(keywords.getKeywords("song")).thenReturn(terms);
         SearchCandidate fallback = candidate("b", 1);
         SearchCandidate partial = candidate("a", 2);
         SearchCandidate tied = candidate("c", 1);
         SearchCandidate last = candidate("d", 3);
-        when(search.searchCandidates("song")).thenReturn(List.of(last, tied, fallback, partial));
+        SearchCandidate crawlFailure = candidate("e", 2);
+        SearchCandidate scoreFailure = candidate("f", 3);
+        when(search.searchCandidates("song")).thenReturn(List.of(last, tied, fallback, partial, crawlFailure, scoreFailure));
 
         when(crawler.crawl(eq(fallback.url()), anyLong())).thenReturn(new CrawlResult(null, true));
-        var fallbackPage = new WebPage(fallback.url(), fallback.title(), fallback.description(), List.of());
-        when(pageRanker.calculateScore(fallbackPage, terms)).thenReturn(16.0);
-        when(siteRanker.calculateTreeScore(new WebNode(fallbackPage, List.of()), terms)).thenReturn(16.0);
+        when(crawler.crawl(eq(crawlFailure.url()), anyLong())).thenThrow(new IllegalStateException());
+        var failedPage = new WebPage(scoreFailure.url(), "", "", List.of());
+        when(crawler.crawl(eq(scoreFailure.url()), anyLong()))
+                .thenReturn(new CrawlResult(new WebNode(failedPage, List.of()), false));
+        when(pageRanker.calculateScore(failedPage, terms)).thenThrow(new IllegalStateException());
         actualPage(partial, terms, 20.0, 24.0, true);
         actualPage(tied, terms, 14.0, 16.0, false);
         actualPage(last, terms, -3.0, -3.0, false);
 
         assertThat(ranker.rank("song")).containsExactly(
                 expected(partial, 20, 24, true),
-                expected(fallback, 16, 16, true),
                 expected(tied, 14, 16, false),
-                expected(last, -3, -3, false));
+                expected(last, -3, -3, false),
+                unscored(fallback, true),
+                unscored(crawlFailure, true),
+                unscored(scoreFailure, false));
 
         var deadline = ArgumentCaptor.forClass(Long.class);
         verify(crawler).crawl(eq(last.url()), deadline.capture());
@@ -71,7 +77,8 @@ class RankerTest {
         var second = List.of(new Keyword("second", "core", 5));
         when(keywords.getKeywords("first")).thenReturn(first);
         when(keywords.getKeywords("second")).thenReturn(second);
-        when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(null, true));
+        var root = new WebNode(new WebPage(candidate.url(), "", "", List.of()), List.of());
+        when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(root, true));
         when(siteRanker.calculateTreeScore(any(), eq(first))).thenReturn(10.0);
         when(siteRanker.calculateTreeScore(any(), eq(second))).thenReturn(20.0);
 
@@ -113,6 +120,11 @@ class RankerTest {
 
     private static SearchCandidate candidate(String host, int rank) {
         return new SearchCandidate("Same title", "https://" + host + ".example/song", "Summary", rank);
+    }
+
+    private static SearchResult unscored(SearchCandidate candidate, boolean partial) {
+        return new SearchResult(candidate.title(), candidate.url(), candidate.description(),
+                candidate.originalRank(), null, null, partial, false, List.of(), List.of());
     }
 
     private static SearchResult expected(SearchCandidate candidate, double pageScore, double siteScore,

@@ -2,6 +2,8 @@ package com.example.moogle.controller;
 
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.SearchCandidate;
+import com.example.moogle.model.WebNode;
+import com.example.moogle.model.WebPage;
 import com.example.moogle.service.KeywordService;
 import com.example.moogle.service.PageRanker;
 import com.example.moogle.service.SiteRanker;
@@ -17,7 +19,6 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -31,20 +32,28 @@ class SearchControllerTest {
     private static final String RANKED = "/api/search/ranked";
     private final TavilySearchService search = mock(TavilySearchService.class);
     private final KeywordService keywords = mock(KeywordService.class);
-    private final WebCrawler crawler = mock(WebCrawler.class, invocation ->
-            invocation.getMethod().getReturnType() == CrawlResult.class
-                    ? new CrawlResult(null, true) : RETURNS_DEFAULTS.answer(invocation));
+    private final WebCrawler crawler = mock(WebCrawler.class, invocation -> {
+        if (invocation.getMethod().getReturnType() != CrawlResult.class) {
+            return RETURNS_DEFAULTS.answer(invocation);
+        }
+        String url = invocation.getArgument(0);
+        WebNode root = url.startsWith("https://a.")
+                ? new WebNode(new WebPage(url, "", "", List.of()), List.of()) : null;
+        return new CrawlResult(root, true);
+    });
     private final PageRanker page = mock(PageRanker.class);
     private final SiteRanker site = mock(SiteRanker.class);
     private final MockMvc mvc = mvc(true, "test-only", Optional.of(crawler));
 
     @Test
     void rejectsInvalidQueriesBeforeCallingDependencies() throws Exception {
-        mvc.perform(get(RANKED)).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
-        for (String query : List.of("   ", "a".repeat(201))) {
-            mvc.perform(get(RANKED).param("q", query)).andExpect(status().isBadRequest())
+        for (String endpoint : List.of(RANKED, "/api/search/suggestions")) {
+            mvc.perform(get(endpoint)).andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
+            for (String query : List.of("", "   ", "\u3000", "\u00A0\t\u3000", "a".repeat(201))) {
+                mvc.perform(get(endpoint).param("q", query)).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
+            }
         }
         verifyNoInteractions(search, keywords, crawler, page, site);
     }
@@ -85,18 +94,23 @@ class SearchControllerTest {
         var second = candidate("b", 2);
         when(search.searchCandidates("song")).thenReturn(List.of(second, first));
         when(keywords.getKeywords("song")).thenReturn(List.of());
-        when(page.calculateScore(any(), eq(List.of()))).thenReturn(12.5);
-        when(site.calculateTreeScore(any(), eq(List.of()))).thenReturn(12.5);
+        when(page.calculateScore(any(), any())).thenReturn(12.5);
+        when(site.calculateTreeScore(any(), any())).thenReturn(12.5);
 
         mvc.perform(get(RANKED).param("q", "song")).andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].url").value(first.url()))
                 .andExpect(jsonPath("$[0].siteScore").isNumber())
                 .andExpect(jsonPath("$[0].pageScore").value(12.5))
                 .andExpect(jsonPath("$[0].partial").value(true))
-                .andExpect(jsonPath("$[0].scored").doesNotHaveJsonPath())
-                .andExpect(jsonPath("$[0].tags").doesNotHaveJsonPath())
-                .andExpect(jsonPath("$[0].subPages").doesNotHaveJsonPath())
-                .andExpect(jsonPath("$[1].url").value(second.url()));
+                .andExpect(jsonPath("$[0].scored").value(true))
+                .andExpect(jsonPath("$[0].tags").isEmpty())
+                .andExpect(jsonPath("$[0].subPages").isEmpty())
+                .andExpect(jsonPath("$[1].url").value(second.url()))
+                .andExpect(jsonPath("$[1].scored").value(false))
+                .andExpect(jsonPath("$[1].pageScore").hasJsonPath())
+                .andExpect(jsonPath("$[1].pageScore").isEmpty())
+                .andExpect(jsonPath("$[1].siteScore").hasJsonPath())
+                .andExpect(jsonPath("$[1].siteScore").isEmpty());
     }
 
     @Test
@@ -107,6 +121,21 @@ class SearchControllerTest {
                 .andExpect(content().json("""
                         {"Song":"https://example.com/song"}
                         """));
+    }
+
+    @Test
+    void servesRelatedSuggestionsWithoutTavilyOrInventedHistory() throws Exception {
+        var unavailable = mvc(false, "", Optional.empty());
+        unavailable.perform(get("/api/search/suggestions").param("q", "  jazz  "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.history").isEmpty())
+                .andExpect(jsonPath("$.related.length()").value(6))
+                .andExpect(jsonPath("$.related[0]").value("jazz 歌詞"))
+                .andExpect(jsonPath("$.related[5]").value("jazz 吉他譜"));
+        unavailable.perform(get("/api/search/suggestions").param("q", " "))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_QUERY"));
+        verifyNoInteractions(search, keywords, crawler, page, site);
     }
 
     private MockMvc mvc(boolean enabled, String apiKey, Optional<WebCrawler> webCrawler) {

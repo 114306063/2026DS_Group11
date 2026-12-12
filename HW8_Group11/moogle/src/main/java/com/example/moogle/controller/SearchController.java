@@ -16,12 +16,16 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 @RestController
 public class SearchController {
+
+    private static final Pattern BLANK_QUERY = Pattern.compile("\\s*", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final TavilySearchService tavilySearchService;
     private final Optional<Ranker> ranker;
@@ -47,11 +51,24 @@ public class SearchController {
         return tavilySearchService.search(q.trim());
     }
 
+    @GetMapping("/api/search/suggestions")
+    public ResponseEntity<?> suggestions(@RequestParam(value = "q", required = false) String q) {
+        String query = q == null ? "" : q.trim();
+        if (!validQuery(query)) {
+            return invalidQuery();
+        }
+        List<String> related = List.of("歌詞", "專輯", "歌手", "演唱會", "MV", "吉他譜").stream()
+                .map(suffix -> query + " " + suffix)
+                .filter(SearchController::validQuery)
+                .toList();
+        return ResponseEntity.ok(Map.of("history", List.of(), "related", related));
+    }
+
     @GetMapping("/api/search/ranked")
     public ResponseEntity<?> ranked(@RequestParam(value = "q", required = false) String q) {
         String query = q == null ? "" : q.trim();
-        if (query.isEmpty() || query.codePointCount(0, query.length()) > 200) {
-            return error(HttpStatus.BAD_REQUEST, "INVALID_QUERY", "請輸入 1 至 200 個字元的搜尋字詞。");
+        if (!validQuery(query)) {
+            return invalidQuery();
         }
         if (!tavilyConfigured || ranker.isEmpty()) {
             return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
@@ -70,6 +87,14 @@ public class SearchController {
         } catch (RuntimeException failure) {
             return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "搜尋失敗，請稍後再試。");
         }
+    }
+
+    private static boolean validQuery(String query) {
+        return query.codePointCount(0, query.length()) <= 200 && !BLANK_QUERY.matcher(query).matches();
+    }
+
+    private static ResponseEntity<Map<String, String>> invalidQuery() {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_QUERY", "請輸入 1 至 200 個字元的搜尋字詞。");
     }
 
     private static boolean isTimeout(Throwable failure) {
