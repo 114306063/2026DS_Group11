@@ -4,6 +4,7 @@ import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
+import com.example.moogle.model.SiteScore;
 import com.example.moogle.model.WebNode;
 import com.example.moogle.model.WebPage;
 import org.junit.jupiter.api.Test;
@@ -26,9 +27,9 @@ class RankerTest {
     private final TavilySearchService search = mock(TavilySearchService.class);
     private final KeywordService keywords = mock(KeywordService.class);
     private final WebCrawler crawler = mock(WebCrawler.class);
-    private final PageRanker pageRanker = mock(PageRanker.class);
+    private final TagService tagService = mock(TagService.class);
     private final SiteRanker siteRanker = mock(SiteRanker.class);
-    private final Ranker ranker = new Ranker(search, keywords, crawler, pageRanker, siteRanker);
+    private final Ranker ranker = new Ranker(search, keywords, crawler, siteRanker, tagService);
 
     @Test
     void ranksScoredCandidatesBeforeMissingRootsAndFailures() {
@@ -47,7 +48,8 @@ class RankerTest {
         var failedPage = new WebPage(scoreFailure.url(), "", "", List.of());
         when(crawler.crawl(eq(scoreFailure.url()), anyLong()))
                 .thenReturn(new CrawlResult(new WebNode(failedPage, List.of()), false));
-        when(pageRanker.calculateScore(failedPage, terms)).thenThrow(new IllegalStateException());
+        when(siteRanker.scoreTree(new WebNode(failedPage, List.of()), terms)).thenThrow(new IllegalStateException());
+        when(tagService.getTags(fallback.url(), false, true, List.of())).thenReturn(List.of("歌詞網站"));
         actualPage(partial, terms, 20.0, 24.0, true);
         actualPage(tied, terms, 14.0, 16.0, false);
         actualPage(last, terms, -3.0, -3.0, false);
@@ -56,7 +58,8 @@ class RankerTest {
                 expected(partial, 20, 24, true),
                 expected(tied, 14, 16, false),
                 expected(last, -3, -3, false),
-                unscored(fallback, true),
+                new SearchResult(fallback.title(), fallback.url(), fallback.description(), fallback.originalRank(),
+                        null, null, true, false, List.of("歌詞網站"), List.of()),
                 unscored(crawlFailure, true),
                 unscored(scoreFailure, false));
 
@@ -79,8 +82,8 @@ class RankerTest {
         when(keywords.getKeywords("second")).thenReturn(second);
         var root = new WebNode(new WebPage(candidate.url(), "", "", List.of()), List.of());
         when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(root, true));
-        when(siteRanker.calculateTreeScore(any(), eq(first))).thenReturn(10.0);
-        when(siteRanker.calculateTreeScore(any(), eq(second))).thenReturn(20.0);
+        when(siteRanker.scoreTree(any(), eq(first))).thenReturn(new SiteScore(10, 10, List.of()));
+        when(siteRanker.scoreTree(any(), eq(second))).thenReturn(new SiteScore(20, 20, List.of()));
 
         assertThat(ranker.rank("first").get(0).siteScore()).isEqualTo(10);
         assertThat(ranker.rank("second").get(0).siteScore()).isEqualTo(20);
@@ -95,7 +98,7 @@ class RankerTest {
         assertThat(ranker.rank("none")).isEmpty();
         assertThatThrownBy(() -> ranker.rank("failure"))
                 .isInstanceOf(Ranker.UpstreamFailure.class).hasCause(failure);
-        verifyNoInteractions(keywords, crawler, pageRanker, siteRanker);
+        verifyNoInteractions(keywords, crawler, siteRanker, tagService);
     }
 
     @Test
@@ -114,8 +117,7 @@ class RankerTest {
         var page = new WebPage(candidate.url(), "Actual title", "Actual body", List.of());
         var root = new WebNode(page, List.of());
         when(crawler.crawl(eq(candidate.url()), anyLong())).thenReturn(new CrawlResult(root, partial));
-        when(pageRanker.calculateScore(page, terms)).thenReturn(pageScore);
-        when(siteRanker.calculateTreeScore(root, terms)).thenReturn(siteScore);
+        when(siteRanker.scoreTree(root, terms)).thenReturn(new SiteScore(pageScore, siteScore, List.of()));
     }
 
     private static SearchCandidate candidate(String host, int rank) {
