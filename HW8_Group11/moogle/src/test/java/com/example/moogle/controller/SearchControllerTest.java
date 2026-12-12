@@ -93,6 +93,9 @@ class SearchControllerTest {
                 .andExpect(jsonPath("$[0].siteScore").isNumber())
                 .andExpect(jsonPath("$[0].pageScore").value(12.5))
                 .andExpect(jsonPath("$[0].partial").value(true))
+                .andExpect(jsonPath("$[0].scored").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$[0].tags").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$[0].subPages").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$[1].url").value(second.url()));
     }
 
