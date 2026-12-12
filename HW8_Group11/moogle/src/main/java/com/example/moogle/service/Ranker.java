@@ -4,6 +4,7 @@ import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
+import com.example.moogle.model.SiteScore;
 import com.example.moogle.model.WebNode;
 
 import java.util.Comparator;
@@ -23,16 +24,16 @@ public class Ranker {
     private final TavilySearchService search;
     private final KeywordService keywords;
     private final WebCrawler crawler;
-    private final PageRanker pageRanker;
     private final SiteRanker siteRanker;
+    private final TagService tagService;
 
     public Ranker(TavilySearchService search, KeywordService keywords, WebCrawler crawler,
-                  PageRanker pageRanker, SiteRanker siteRanker) {
+                  SiteRanker siteRanker, TagService tagService) {
         this.search = search;
         this.keywords = keywords;
         this.crawler = crawler;
-        this.pageRanker = pageRanker;
         this.siteRanker = siteRanker;
+        this.tagService = tagService;
     }
 
     public List<SearchResult> rank(String query) {
@@ -66,19 +67,22 @@ public class Ranker {
             return unscored(candidate, true);
         }
 
+        SiteScore score;
         try {
-            double pageScore = pageRanker.calculateScore(root.page(), queryKeywords);
-            double siteScore = siteRanker.calculateTreeScore(root, queryKeywords);
-            return new SearchResult(candidate.title(), candidate.url(), candidate.description(),
-                    candidate.originalRank(), pageScore, siteScore, crawl.partial());
+            score = siteRanker.scoreTree(root, queryKeywords);
         } catch (RuntimeException failure) {
             return unscored(candidate, crawl.partial());
         }
+
+        var tags = tagService.getTags(candidate.url(), true, crawl.partial(), score.subPages());
+        return new SearchResult(candidate.title(), candidate.url(), candidate.description(), candidate.originalRank(),
+                score.rootPageScore(), score.siteScore(), crawl.partial(), true, tags, score.subPages());
     }
 
-    private static SearchResult unscored(SearchCandidate candidate, boolean partial) {
+    private SearchResult unscored(SearchCandidate candidate, boolean partial) {
+        var tags = tagService.getTags(candidate.url(), false, partial, List.of());
         return new SearchResult(candidate.title(), candidate.url(), candidate.description(),
-                candidate.originalRank(), null, null, partial, false, List.of(), List.of());
+                candidate.originalRank(), null, null, partial, false, tags, List.of());
     }
 
     private static double sortableScore(SearchResult result) {
