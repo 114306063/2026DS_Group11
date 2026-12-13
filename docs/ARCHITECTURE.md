@@ -54,4 +54,4 @@ repository/
     └── src/test/java/com/example/moogle/ # 各自負責對應測試
 ```
 
-CSV 路徑不可硬編碼個人 C:\\Users 或僅依賴 repository 工作目錄。Maven resources 將 root `data/music_keywords.csv` 在 build 時納入 classpath `data/music_keywords.csv`（Maven 專案相對路徑 `../../data`），同時保留現有 src/main/resources；B 用 classpath InputStream、UTF-8 讀取，勿再複製一份 CSV。打包與 classpath 驗收方式見 [TESTING.md](TESTING.md)。
+CSV 路徑不可硬編碼個人 C:\\Users 或僅依賴 repository 工作目錄。Maven resources 在 build 時將 repo 根目錄的 `data/music_keywords.csv` 和 `data/music_sites.csv` 納入 classpath `data/`（Maven 專案相對路徑 `../../data`），同時保留 `src/main/resources`。`KeywordService` 和 `TagService` 分別以 UTF-8 從 classpath 讀取各自的來源 CSV。打包與 classpath 驗收方式見 [TESTING.md](TESTING.md)。

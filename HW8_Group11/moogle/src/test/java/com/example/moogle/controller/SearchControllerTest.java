@@ -95,8 +95,8 @@ class SearchControllerTest {
 
     @Test
     void returnsOrderedNumericScoresAndPartialFlagsThroughTheRealRanker() throws Exception {
-        var first = candidate("a", 1);
-        var second = candidate("b", 2);
+        var first = new SearchCandidate("Same title", "https://a.genius.com/song", "Summary", 1);
+        var second = new SearchCandidate("Same title", "https://b.spotify.com/song", "Summary", 2);
         when(search.searchCandidates("song")).thenReturn(List.of(second, first));
         when(keywords.getKeywords("song")).thenReturn(List.of(new Keyword("song", "core", 5)));
 
@@ -106,12 +106,14 @@ class SearchControllerTest {
                 .andExpect(jsonPath("$[0].pageScore").value(15.0))
                 .andExpect(jsonPath("$[0].partial").value(false))
                 .andExpect(jsonPath("$[0].scored").value(true))
-                .andExpect(jsonPath("$[0].tags[0]").value("內容完整"))
+                .andExpect(jsonPath("$[0].tags[0]").value("歌詞網站"))
+                .andExpect(jsonPath("$[0].tags[1]").value("內容完整"))
                 .andExpect(jsonPath("$[0].subPages[0].url").value(first.url() + "/child"))
                 .andExpect(jsonPath("$[0].subPages[0].depth").value(1))
                 .andExpect(jsonPath("$[0].subPages[0].pageScore").value(10.0))
                 .andExpect(jsonPath("$[1].url").value(second.url()))
                 .andExpect(jsonPath("$[1].scored").value(false))
+                .andExpect(jsonPath("$[1].tags[0]").value("串流平台"))
                 .andExpect(jsonPath("$[1].pageScore").hasJsonPath())
                 .andExpect(jsonPath("$[1].pageScore").isEmpty())
                 .andExpect(jsonPath("$[1].siteScore").hasJsonPath())
@@ -134,7 +136,7 @@ class SearchControllerTest {
         unavailable.perform(get("/api/search/suggestions").param("q", "  jazz  "))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.history").isEmpty())
-                .andExpect(jsonPath("$.related.length()").value(6))
+                .andExpect(jsonPath("$.related.length()").value(KeywordService.RELATED_SEARCH_SUFFIXES.size()))
                 .andExpect(jsonPath("$.related[0]").value("jazz 歌詞"))
                 .andExpect(jsonPath("$.related[5]").value("jazz 吉他譜"));
         unavailable.perform(get("/api/search/suggestions").param("q", " "))
