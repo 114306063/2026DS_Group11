@@ -86,7 +86,36 @@ class KeywordServiceTest {
                 KeywordService.RELATED_SEARCH_SUFFIXES);
         assertThrows(UnsupportedOperationException.class, () -> KeywordService.RELATED_SEARCH_SUFFIXES.clear());
     }
+        @Test
+    void loadsPackagedProductionKeywords() {
+        KeywordService subject = new KeywordService();
 
+        List<Keyword> result = subject.getKeywords("Taylor Swift");
+
+        assertTrue(result.contains(
+                new Keyword("lyrics", "music_specific", 4)));
+
+        assertTrue(result.contains(
+                new Keyword("歌詞", "music_specific", 4)));
+
+        assertTrue(result.contains(
+                new Keyword("dictionary", "non_music_specific", -4)));
+
+        assertTrue(result.contains(
+                new Keyword("taylor swift", "core", 5)));
+
+        assertTrue(result.contains(
+                new Keyword("taylor", "core", 5)));
+
+        assertTrue(result.contains(
+                new Keyword("swift", "core", 5)));
+
+        assertEquals(result.size(),
+                result.stream()
+                        .map(Keyword::keyword)
+                        .distinct()
+                        .count());
+    }
     private Set<String> coreTerms(List<Keyword> keywords) {
         return keywords.stream().filter(k -> k.category().equals("core"))
                 .map(Keyword::keyword).collect(Collectors.toSet());
