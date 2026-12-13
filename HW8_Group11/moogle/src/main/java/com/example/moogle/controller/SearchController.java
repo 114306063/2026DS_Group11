@@ -68,7 +68,7 @@ public class SearchController {
         var seen = new HashSet<String>();
         seen.add(normalizeSuggestion(query));
         history.forEach(term -> seen.add(normalizeSuggestion(term)));
-        List<String> related = List.of("歌詞", "專輯", "歌手", "演唱會", "MV", "吉他譜").stream()
+        List<String> related = KeywordService.RELATED_SEARCH_SUFFIXES.stream()
                 .map(suffix -> query + " " + suffix)
                 .filter(SearchController::validQuery)
                 .filter(term -> seen.add(normalizeSuggestion(term)))

@@ -59,9 +59,9 @@ macOS/Linux 用 `./mvnw` 取代 `.\mvnw.cmd`（若無執行權限使用 `sh mvnw
 | E | 子頁、標籤與快慢請求 | 預設前三個子頁，可展開並保留順序；分數欄位標示清楚；標籤為文字；過時的結果或建議詞不得覆蓋新查詢 |
 | E | 不可信子頁連結與文字 | 子頁標題與標籤以純文字呈現，只建立 HTTP(S) 連結 |
 
-## 關鍵字 CSV 打包驗收
+## 關鍵字與網站 CSV 打包驗收
 
-在 `HW8_Group11/moogle` 執行 `mvnw.cmd package`（macOS/Linux 可用 `./mvnw package`）。測試會從 classpath 的 `data/music_keywords.csv` 開啟 UTF-8 串流並檢查標頭和資料列。封裝後以 `jar tf target/moogle-0.0.1-SNAPSHOT.jar` 確認 `BOOT-INF/classes/data/music_keywords.csv`、`BOOT-INF/classes/application.properties` 和 `BOOT-INF/classes/static/index.html` 均存在。JAR 裡的 CSV 應與 repo 根目錄的來源檔一致。
+在 `HW8_Group11/moogle` 執行 `mvnw.cmd package`（macOS/Linux 可用 `./mvnw package`）。測試會從 classpath 的 `data/music_keywords.csv` 開啟 UTF-8 串流並檢查標頭和資料列。排名 HTTP 測試使用正式 `data/music_sites.csv` 驗證歌詞網站和串流平台標籤。封裝後以 `jar tf target/moogle-0.0.1-SNAPSHOT.jar` 確認 `BOOT-INF/classes/data/music_keywords.csv`、`BOOT-INF/classes/data/music_sites.csv`、`BOOT-INF/classes/application.properties` 和 `BOOT-INF/classes/static/index.html` 均存在。JAR 裡的 CSV 應與 repo 根目錄的來源檔一致。
 
 ## Mock 串接與完成條件
 
