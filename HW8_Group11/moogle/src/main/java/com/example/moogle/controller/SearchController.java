@@ -1,7 +1,8 @@
 package com.example.moogle.controller;
 
 import com.example.moogle.service.KeywordService;
-import com.example.moogle.service.PageRanker;
+import com.example.moogle.service.SearchHistoryService;
+import com.example.moogle.service.TagService;
 import com.example.moogle.service.Ranker;
 import com.example.moogle.service.SiteRanker;
 import com.example.moogle.service.TavilySearchService;
@@ -15,28 +16,38 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
+import java.text.Normalizer;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 @RestController
 public class SearchController {
 
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final int SUGGESTION_LIMIT = 8;
+
     private final TavilySearchService tavilySearchService;
     private final Optional<Ranker> ranker;
     private final boolean tavilyConfigured;
+    private final SearchHistoryService searchHistory;
 
     public SearchController(TavilySearchService tavilySearchService,
                             Optional<KeywordService> keywords, Optional<WebCrawler> crawler,
-                            Optional<PageRanker> pageRanker, Optional<SiteRanker> siteRanker,
+                            Optional<SiteRanker> siteRanker, TagService tagService,
+                            SearchHistoryService searchHistory,
                             @Value("${tavily.enabled:false}") boolean enabled,
                             @Value("${tavily.apiKey:}") String apiKey) {
         this.tavilySearchService = tavilySearchService;
+        this.searchHistory = searchHistory;
         this.tavilyConfigured = enabled && !apiKey.isBlank();
         this.ranker = keywords.flatMap(keywordService -> crawler.flatMap(webCrawler ->
-                pageRanker.flatMap(page -> siteRanker.map(site ->
-                        new Ranker(tavilySearchService, keywordService, webCrawler, page, site)))));
+                siteRanker.map(site -> new Ranker(tavilySearchService, keywordService, webCrawler, site, tagService))));
     }
 
     @GetMapping("/api/search")
@@ -47,18 +58,39 @@ public class SearchController {
         return tavilySearchService.search(q.trim());
     }
 
+    @GetMapping("/api/search/suggestions")
+    public ResponseEntity<?> suggestions(@RequestParam(value = "q", required = false) String q) {
+        String query = q == null ? "" : q.trim();
+        if (!validQuery(query)) {
+            return invalidQuery();
+        }
+        List<String> history = searchHistory.suggestions(query, SUGGESTION_LIMIT);
+        var seen = new HashSet<String>();
+        seen.add(normalizeSuggestion(query));
+        history.forEach(term -> seen.add(normalizeSuggestion(term)));
+        List<String> related = List.of("歌詞", "專輯", "歌手", "演唱會", "MV", "吉他譜").stream()
+                .map(suffix -> query + " " + suffix)
+                .filter(SearchController::validQuery)
+                .filter(term -> seen.add(normalizeSuggestion(term)))
+                .limit(SUGGESTION_LIMIT - history.size())
+                .toList();
+        return ResponseEntity.ok(Map.of("history", history, "related", related));
+    }
+
     @GetMapping("/api/search/ranked")
     public ResponseEntity<?> ranked(@RequestParam(value = "q", required = false) String q) {
         String query = q == null ? "" : q.trim();
-        if (query.isEmpty() || query.codePointCount(0, query.length()) > 200) {
-            return error(HttpStatus.BAD_REQUEST, "INVALID_QUERY", "請輸入 1 至 200 個字元的搜尋字詞。");
+        if (!validQuery(query)) {
+            return invalidQuery();
         }
         if (!tavilyConfigured || ranker.isEmpty()) {
             return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
         }
 
         try {
-            return ResponseEntity.ok(ranker.orElseThrow().rank(query));
+            var results = ranker.orElseThrow().rank(query);
+            searchHistory.record(query);
+            return ResponseEntity.ok(results);
         } catch (Ranker.UpstreamFailure failure) {
             if (failure.status() == HttpStatus.SERVICE_UNAVAILABLE) {
                 return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
@@ -70,6 +102,19 @@ public class SearchController {
         } catch (RuntimeException failure) {
             return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "搜尋失敗，請稍後再試。");
         }
+    }
+
+    private static boolean validQuery(String query) {
+        return !query.isEmpty() && query.codePointCount(0, query.length()) <= 200 && !WHITESPACE.matcher(query).matches();
+    }
+
+    private static String normalizeSuggestion(String query) {
+        String normalized = Normalizer.normalize(query, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        return WHITESPACE.matcher(normalized).replaceAll(" ").trim();
+    }
+
+    private static ResponseEntity<Map<String, String>> invalidQuery() {
+        return error(HttpStatus.BAD_REQUEST, "INVALID_QUERY", "請輸入 1 至 200 個字元的搜尋字詞。");
     }
 
     private static boolean isTimeout(Throwable failure) {

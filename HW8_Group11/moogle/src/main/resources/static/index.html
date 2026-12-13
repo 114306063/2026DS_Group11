@@ -102,6 +102,10 @@
   .track a:hover { color: var(--amber); text-decoration: underline; }
   .host { margin-top: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 
+  .subpages { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
+  .suggestions:not(:empty) { margin-top: 20px; }
+  .suggestion-group { margin-bottom: 12px; }
+  .suggestion-group .chip { margin: 4px 4px 0 0; }
   .summary { margin-top: 4px; overflow-wrap: anywhere; }
 
   /* 載入中:等化器 */
@@ -144,12 +148,14 @@
 
   <div id="status" role="status" aria-live="polite"></div>
   <div id="results"></div>
+  <div id="suggestions" class="suggestions"></div>
 </div>
 
 <script>
   const record = document.getElementById('record');
   const statusBox = document.getElementById('status');
   const resultsBox = document.getElementById('results');
+  const suggestionsBox = document.getElementById('suggestions');
   const ranked = new URLSearchParams(location.search).get('ranked') === '1';
   const scoreFormat = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
   let latestRequest = 0;
@@ -199,32 +205,86 @@
     const info = document.createElement('div');
     info.className = 'info';
     const url = safeUrl(result.url);
-    const title = document.createElement(url ? 'a' : 'div');
+    const title = resultLink(result.title, url);
     title.className = 'track-title';
-    title.textContent = result.title || (url ? url.hostname : '未命名結果');
-    if (url) {
-      title.href = url.href;
-      title.target = '_blank';
-      title.rel = 'noopener noreferrer';
-    }
     info.appendChild(title);
     if (url) addText(info, 'host', url.hostname);
     if (result.description) addText(info, 'summary', result.description);
     if (ranked) {
-      addText(info, 'host', '網站分數 ' + scoreFormat.format(result.siteScore));
+      addText(info, 'host', hasScore(result)
+        ? '網站總分 ' + scoreFormat.format(result.siteScore) : '未評分');
+      for (const tag of result.tags || []) addText(info, 'host', tag);
+      renderSubPages(info, result.subPages || []);
       if (result.partial) addText(info, 'host', '部分資料未取得');
     }
     row.append(disc, info);
     return row;
   }
 
+  function resultLink(label, url) {
+    const title = document.createElement(url ? 'a' : 'span');
+    title.textContent = label || (url ? url.hostname : '未命名結果');
+    if (url) {
+      title.href = url.href;
+      title.target = '_blank';
+      title.rel = 'noopener noreferrer';
+    }
+    return title;
+  }
+
+  function renderSubPages(parent, pages) {
+    if (pages.length === 0) return;
+    const list = document.createElement('ol');
+    list.className = 'subpages';
+    function item(page) {
+      const row = document.createElement('li');
+      row.appendChild(resultLink(page.title, safeUrl(page.url)));
+      addText(row, 'host', '此頁分數 ' + scoreFormat.format(page.pageScore));
+      return row;
+    }
+
+    list.append(...pages.slice(0, 3).map(item));
+    parent.appendChild(list);
+    if (pages.length > 3) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = '顯示其餘子頁';
+      const remaining = document.createElement('ol');
+      remaining.className = 'subpages';
+      remaining.start = 4;
+      remaining.append(...pages.slice(3).map(item));
+      details.append(summary, remaining);
+      parent.appendChild(details);
+    }
+  }
+
+  function hasScore(result) {
+    return result.scored !== false;
+  }
+
+  function validRankedResult(result) {
+    if (!result || typeof result.title !== 'string' || typeof result.url !== 'string'
+        || typeof result.description !== 'string' || !Number.isInteger(result.originalRank)
+        || typeof result.partial !== 'boolean') return false;
+
+    if (result.scored === undefined) {
+      return Number.isFinite(result.pageScore) && Number.isFinite(result.siteScore);
+    }
+    if (typeof result.scored !== 'boolean' || !Array.isArray(result.tags)
+        || result.tags.length > 3 || !result.tags.every(tag => typeof tag === 'string')
+        || !Array.isArray(result.subPages)) return false;
+    if (!hasScore(result)) {
+      return result.pageScore === null && result.siteScore === null && result.subPages.length === 0;
+    }
+    return Number.isFinite(result.pageScore) && Number.isFinite(result.siteScore)
+      && result.subPages.every(page => page && typeof page.title === 'string'
+        && typeof page.url === 'string' && Number.isInteger(page.depth) && page.depth > 0
+        && Number.isFinite(page.pageScore));
+  }
+
   function parseResults(data) {
     if (ranked) {
-      if (!Array.isArray(data) || !data.every(result => result
-          && typeof result.title === 'string' && typeof result.url === 'string'
-          && typeof result.description === 'string' && Number.isInteger(result.originalRank)
-          && Number.isFinite(result.pageScore) && Number.isFinite(result.siteScore)
-          && typeof result.partial === 'boolean')) {
+      if (!Array.isArray(data) || !data.every(validRankedResult)) {
         throw new Error('排名結果格式錯誤');
       }
       return data;
@@ -237,9 +297,46 @@
     return Object.entries(data).map(([title, url]) => ({ title, url }));
   }
 
+  async function showSuggestions(query, request) {
+    try {
+      const response = await fetch('/api/search/suggestions?q=' + encodeURIComponent(query));
+      if (!response.ok) return;
+      const data = await response.json();
+      if (request !== latestRequest || !data) return;
+      const groups = [['近期熱門搜尋', data.history], ['相關搜尋', data.related]];
+      let remaining = 8;
+      for (const [label, terms] of groups) {
+        if (!Array.isArray(terms) || !terms.every(term => typeof term === 'string')) continue;
+        const visible = terms.slice(0, remaining);
+        remaining -= visible.length;
+        if (!visible.length) continue;
+        const group = document.createElement('div');
+        group.className = 'suggestion-group';
+        addText(group, 'host', label);
+        for (const term of visible) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'chip';
+          button.textContent = term;
+          button.addEventListener('click', () => {
+            const input = document.getElementById('query');
+            input.value = term;
+            input.focus();
+            doSearch(term);
+          });
+          group.appendChild(button);
+        }
+        suggestionsBox.appendChild(group);
+      }
+    } catch {
+      // Suggestions may be unavailable while the ranked results are still usable.
+    }
+  }
+
   async function doSearch(q) {
     q = q.trim();
     const request = ++latestRequest;
+    suggestionsBox.replaceChildren();
     if (q) showLoading();
     try {
       if (!q) {
@@ -258,6 +355,7 @@
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       resultsBox.replaceChildren(...results.map(renderTrack));
+      if (ranked) void showSuggestions(q, request);
     } catch {
       if (request !== latestRequest) return;
       resultsBox.replaceChildren();

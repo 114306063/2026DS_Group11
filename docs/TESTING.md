@@ -1,6 +1,6 @@
 # 測試與整合驗收
 
-現有專案僅看到 Spring Boot contextLoads 測試；以下為必須新增的驗收案例，不代表已執行或已通過。
+以下列出共用驗收案例。各 PR 應記錄實際執行的測試與尚待接入的模組。
 
 ## 環境與啟動
 
@@ -22,7 +22,7 @@ macOS/Linux 用 `./mvnw` 取代 `.\mvnw.cmd`（若無執行權限使用 `sh mvnw
 |---|---|---|
 | A | 同標題不同網址、同 URL 重複 | 保留前者兩筆；相同 URL 保留第一次 |
 | A | 搜尋上游失敗 | 例外傳至 E；不得偽裝成空結果成功 |
-| A | 網頁超時/403/非 HTML/不安全 URL | 安全中止；partial 或根頁 fallback |
+| A | 網頁超時/403/非 HTML/不安全 URL | 安全中止；保留可用子樹或回傳缺少根頁的部分結果 |
 | A | 循環連結、外站、超過深度/頁數 | 不重複、不越界、有限時間 |
 | B | UTF-8 中英詞、BOM、CSV 無效列/重複 | 正常資料可解析；錯誤明確回報 |
 | B | query 與 CSV 同詞、重複 query | core +5 優先且只保留一個正規化詞 |
@@ -37,11 +37,31 @@ macOS/Linux 用 `./mvnw` 取代 `.\mvnw.cmd`（若無執行權限使用 `sh mvnw
 | E | fixture 排序、同分原始排名 | siteScore 降冪；originalRank 升冪；同名不合併 |
 | E | 空/缺少/過長 query | 400；不呼叫 Tavily |
 | E | 無結果、上游失敗、停用 | 200 []、502/504、503，各不相同 |
-| E | 根頁失敗及子頁失敗 | fallback/partial；仍可排序其他結果 |
+| E | 根頁失敗及子頁失敗 | 根頁缺失時保留未評分候選；子頁缺失但仍可評分時保留部分結果 |
 | E | 兩次不同查詢連續執行 | 資料互不污染 |
 | E | UI 載入/錯誤/空結果、快慢請求 | 正確狀態；只有最新查詢可更新畫面 |
 | E | 320px、480px、桌面；鍵盤 | 無水平溢出、可操作、保留 focus |
 | E | 惡意 HTML 或 javascript URL | 不執行、不插入外部 HTML、不建立不安全連結 |
+
+## v1.1 驗收清單
+
+| 模組 | 案例 | 預期 |
+|---|---|---|
+| D / E | 根頁 10、子頁 8、孫頁 4 | 根頁分數 10，網站總分 15；子頁分數依前序為 8、4，深度 1、2；清單不含根頁 |
+| D / E | 已知網域、合法子網域與相似網域 | 合法主機匹配網站標籤；`fakeexample.com` 不匹配 `example.com` |
+| D / E | 內容完整條件與標籤上限 | 已評分、非 partial 且至少一筆子頁分數大於 0 才有「內容完整」；依契約順序去重並最多回 3 個 |
+| E | 根頁失敗、爬取或評分例外 | 保留候選標題、網址與摘要；`scored=false`、兩項分數為 JSON `null`、`subPages=[]`；評分錯誤保留原 partial |
+| E | 混合負分、同分及未評分候選 | 所有已評分結果在前，依 siteScore 降冪；同分比 originalRank、再比 URL。未評分結果依 originalRank、URL 排在最後 |
+| E | 部分子頁失敗、關鍵字 CSV 損毀 | 可評分的部分結果保留 `scored=true`、`partial=true`；CSV 損毀仍回 HTTP 500 |
+| C / E | 歷史次數、正規化、上限 | 只統計上游成功的 ranked 查詢含空結果；查建議詞不計次。依次數與正規化文字排序，不超過 500 個不同詞，重啟清空 |
+| B / C / E | 建議詞來源、去重與驗證 | history、related 分開，依契約去重、排除原查詢並合計最多 8 筆；空或過長查詢回 400 |
+| E | 空結果與上游錯誤 | 200 [] 顯示相關搜尋及換詞提示；502、503、504 顯示可重試訊息 |
+| E | 子頁、標籤與快慢請求 | 預設前三個子頁，可展開並保留順序；分數欄位標示清楚；標籤為文字；過時的結果或建議詞不得覆蓋新查詢 |
+| E | 不可信子頁連結與文字 | 子頁標題與標籤以純文字呈現，只建立 HTTP(S) 連結 |
+
+## 關鍵字 CSV 打包驗收
+
+在 `HW8_Group11/moogle` 執行 `mvnw.cmd package`（macOS/Linux 可用 `./mvnw package`）。測試會從 classpath 的 `data/music_keywords.csv` 開啟 UTF-8 串流並檢查標頭和資料列。封裝後以 `jar tf target/moogle-0.0.1-SNAPSHOT.jar` 確認 `BOOT-INF/classes/data/music_keywords.csv`、`BOOT-INF/classes/application.properties` 和 `BOOT-INF/classes/static/index.html` 均存在。JAR 裡的 CSV 應與 repo 根目錄的來源檔一致。
 
 ## Mock 串接與完成條件
 
