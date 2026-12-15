@@ -1,12 +1,18 @@
 package com.example.moogle.service;
 
+import com.example.moogle.model.CrawlBatch;
+import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.PageRelevance;
 import com.example.moogle.model.RankedSiteScore;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
+import com.example.moogle.model.WebNode;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
 
 final class RankingV12 {
 
@@ -19,6 +25,45 @@ final class RankingV12 {
             .thenComparing(result -> result.candidate().url());
 
     private RankingV12() {
+    }
+
+    static List<Result> rank(List<SearchCandidate> candidates, CrawlBatch crawlBatch,
+                             Function<WebNode, RankedSiteScore> scoreSite,
+                             Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
+        List<CrawlResult> crawls = crawlBatch.results();
+        if (candidates.size() != crawls.size()) {
+            throw new IllegalArgumentException("Each search candidate must have one crawl result");
+        }
+
+        List<Result> results = new ArrayList<>(candidates.size());
+        for (int i = 0; i < candidates.size(); i++) {
+            results.add(rankCandidate(candidates.get(i), crawls.get(i), scoreSite, scoreSummary));
+        }
+        return sort(results);
+    }
+
+    private static Result rankCandidate(SearchCandidate candidate, CrawlResult crawl,
+                                        Function<WebNode, RankedSiteScore> scoreSite,
+                                        Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
+        WebNode root = crawl.root();
+        boolean partial = crawl.partial() || root == null;
+        if (root != null) {
+            try {
+                return web(candidate, scoreSite.apply(root), partial, List.of());
+            } catch (RuntimeException failure) {
+                // A site-scoring failure only degrades this candidate.
+            }
+        }
+
+        try {
+            var backup = scoreSummary.apply(candidate);
+            if (backup.isPresent()) {
+                return summary(candidate, backup.get(), partial, List.of());
+            }
+        } catch (RuntimeException failure) {
+            // Keep the original candidate when the backup cannot be scored.
+        }
+        return original(candidate, partial, List.of());
     }
 
     static Result web(SearchCandidate candidate, RankedSiteScore score, boolean partial, List<String> tags) {
