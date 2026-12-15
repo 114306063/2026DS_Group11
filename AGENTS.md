@@ -1,6 +1,6 @@
 # Moogle — AI 開發共同規範
 
-適用整個 repository（含 Codex、其他 AI 與人工開發）。本規範為 v1 整合基準提案；不改變既定 A–E 分工。
+適用整個 repository（含 Codex、其他 AI 與人工開發）。本規範維持既定 A–E 分工。新版介面在審查與整合驗收後啟用。
 
 ## 每次修改前
 - 閱讀 [CONTRIBUTING.md](CONTRIBUTING.md)、[架構](docs/ARCHITECTURE.md)、[介面契約](docs/INTERFACE.md)、[測試](docs/TESTING.md)。前端任務另讀 [設計規範](docs/DESIGN_SYSTEM.md)。
@@ -15,4 +15,6 @@
 - 遵循最小變更原則；每次交付列明修改檔案、實際執行測試及未測試原因。不得假稱已測試、已推送或已合併。
 - 不直接 push main、不 force push、不自行合併 PR。不得用假分數當真實結果。
 
-若現有程式與 v1 契約不同，視為待遷移工作，不代表現有功能已完成。先保留可運作的舊介面，使用新路由完成整合，再由 E 切換。
+若現有程式與新版契約不同，視為待遷移工作，不代表現有功能已完成。先保留可運作的舊介面，使用新路由完成整合，再由 E 切換。
+
+新版開發依 [平行開發規範](docs/PARALLEL_DEVELOPMENT.md) 分工。替身只放測試裝配，正式接線須等實際模組可用，同時保留既有 API 的回歸驗證。
