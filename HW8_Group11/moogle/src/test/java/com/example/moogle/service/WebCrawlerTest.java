@@ -321,4 +321,216 @@ class WebCrawlerTest {
                 requests
         );
     }
+    @Test
+    void rankedCrawlDoesNotMarkChildLimitAsPartial() {
+        html("/", """
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                <a href='/d'>D</a>
+                """);
+
+        for (String path : List.of("/a", "/b", "/c", "/d")) {
+            html(path, "Music");
+        }
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNotNull(result.root());
+        assertFalse(result.partial());
+        assertEquals(3, result.root().children().size());
+        assertFalse(requests.contains("/d"));
+    }
+
+    @Test
+    void rankedCrawlDoesNotMarkDepthLimitAsPartial() {
+        html("/", "<a href='/a'>A</a>");
+        html("/a", "<a href='/b'>B</a>");
+        html("/b", "<a href='/c'>C</a>");
+        html("/c", "Too deep");
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNotNull(result.root());
+        assertFalse(result.partial());
+        assertFalse(requests.contains("/c"));
+    }
+
+    @Test
+    void rankedCrawlMarksFailedChildAsPartial() {
+        html("/", "<a href='/missing'>Missing</a>");
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNotNull(result.root());
+        assertTrue(result.partial());
+        assertTrue(result.root().children().isEmpty());
+    }
+
+    @Test
+    void rankedCrawlMarksDeniedRobotsAsPartial() {
+        pages.put(
+                "/robots.txt",
+                reply(200, "text/plain",
+                        "User-agent: *\nDisallow: /")
+        );
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNull(result.root());
+        assertTrue(result.partial());
+
+        assertEquals(List.of("/robots.txt"), requests);
+    }
+
+    @Test
+    void rankedCrawlMarksUnavailableRobotsAsPartial() {
+        pages.put(
+                "/robots.txt",
+                reply(503, "text/plain", "")
+        );
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNull(result.root());
+        assertTrue(result.partial());
+
+        assertEquals(List.of("/robots.txt"), requests);
+    }
+
+    @Test
+    void rankedCrawlMarksExpiredDeadlineAsPartial() {
+        var result = crawler.crawlRanked(
+                origin, now.get(), "test-request", 1);
+
+        assertNull(result.root());
+        assertTrue(result.partial());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void fetcherClassifiesCurlFailures() {
+        long future = System.nanoTime()
+                + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+        assertEquals(
+                CrawlFailure.Reason.DNS_FAILED,
+                PublicPageFetcher.classifyExitCode(6, future).reason()
+        );
+
+        assertEquals(
+                CrawlFailure.Reason.TIMEOUT,
+                PublicPageFetcher.classifyExitCode(28, future).reason()
+        );
+
+        assertEquals(
+                CrawlFailure.Reason.RESPONSE_TOO_LARGE,
+                PublicPageFetcher.classifyExitCode(63, future).reason()
+        );
+
+        assertEquals(
+                CrawlFailure.Reason.FETCH_FAILED,
+                PublicPageFetcher.classifyExitCode(7, future).reason()
+        );
+
+        assertEquals(
+                CrawlFailure.Reason.DEADLINE_EXCEEDED,
+                PublicPageFetcher.classifyExitCode(
+                        28, System.nanoTime()).reason()
+        );
+    }
+        @Test
+    void rankedCrawlDoesNotMarkRequestLimitAsPartial() {
+        html("/", """
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                """);
+
+        for (String parent : List.of("a", "b", "c")) {
+            StringBuilder links = new StringBuilder();
+
+            for (int i = 1; i <= 3; i++) {
+                String path = "/" + parent + i;
+
+                links.append("<a href='")
+                        .append(path)
+                        .append("'>Music</a>");
+
+                html(path, "Music page");
+            }
+
+            html("/" + parent, links.toString());
+        }
+
+        var result = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertNotNull(result.root());
+        assertFalse(result.partial());
+        assertEquals(10, requests.size());
+    }
+
+    @Test
+    void legacyAndRankedCrawlPreserveDifferentPartialRules() {
+        html("/", """
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                <a href='/d'>D</a>
+                """);
+
+        for (String path : List.of("/a", "/b", "/c", "/d")) {
+            html(path, "Music");
+        }
+
+        var legacy = crawler.crawl(origin);
+
+        requests.clear();
+
+        var ranked = crawler.crawlRanked(
+                origin, Long.MAX_VALUE, "test-request", 1);
+
+        assertTrue(legacy.partial());
+        assertFalse(ranked.partial());
+
+        assertEquals(legacy.root(), ranked.root());
+    }
+
+    @Test
+    void rankedCrawlPreservesRootWhenChildDeadlineExpires() {
+        AtomicLong clock = new AtomicLong(0);
+
+        var worker = new WebCrawler((uri, deadline) -> {
+            String path = uri.getPath();
+
+            if (path.equals("/robots.txt")) {
+                return reply(404, "text/plain", "");
+            }
+
+            if (path.equals("/")) {
+                return reply(
+                        200, "text/html",
+                        "<a href='/a'>A</a>"
+                );
+            }
+
+            clock.set(deadline);
+
+            return reply(200, "text/html", "Music");
+
+        }, clock::get);
+
+        var result = worker.crawlRanked(
+                origin, 100, "test-request", 1);
+
+        assertNotNull(result.root());
+        assertTrue(result.partial());
+        assertTrue(result.root().children().isEmpty());
+    }
 }
