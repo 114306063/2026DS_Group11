@@ -11,7 +11,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 import java.util.function.LongSupplier;
 
 import static com.example.moogle.service.CrawlFailure.Reason.*;
@@ -26,6 +26,25 @@ public class WebCrawler {
     private static final int MAX_DEPTH = 2;
     private static final int MAX_CHILDREN = 3;
     private static final int MAX_REQUESTS = 10;
+    private static final int PER_QUERY_LIMIT = 3;
+    private static final int GLOBAL_LIMIT = 8;
+    private static final int QUEUE_LIMIT = 32;
+
+    private static final ThreadPoolExecutor CRAWL_POOL =
+            new ThreadPoolExecutor(
+                    GLOBAL_LIMIT,
+                    GLOBAL_LIMIT,
+                    30,
+                    TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(QUEUE_LIMIT),
+                    task -> {
+                        Thread thread =
+                                new Thread(task, "moogle-crawl");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new ThreadPoolExecutor.AbortPolicy()
+            );
 
     record Reply(int status, String type, String redirect, byte[] bytes) {
 
@@ -142,6 +161,295 @@ public class WebCrawler {
 
         return new CrawlResult(node, partial);
     }
+        public CrawlBatch crawlCandidates(
+            List<SearchCandidate> candidates,
+            long deadlineNanos) {
+
+        String requestId =
+                UUID.randomUUID().toString();
+
+        List<CandidateWork> work = new ArrayList<>();
+
+        for (SearchCandidate candidate : candidates) {
+
+            work.add(
+                    new CandidateWork(
+                            candidate,
+                            deadlineNanos,
+                            requestId
+                    )
+            );
+        }
+
+        // Phase 1: fetch candidate roots.
+        runPhase(work, deadlineNanos, true);
+
+        // Phase 2: expand successful roots only.
+        List<CandidateWork> expandable =
+                new ArrayList<>();
+
+        for (CandidateWork item : work) {
+
+            if (item.rootFinished
+                    && item.rootPage != null
+                    && !item.deadlineExceeded
+                    && !item.capacityRejected) {
+
+                expandable.add(item);
+
+            } else if (item.rootFinished) {
+
+                item.expansionFinished = true;
+            }
+        }
+
+        runPhase(expandable, deadlineNanos, false);
+
+        List<CrawlResult> results =
+                new ArrayList<>();
+
+        boolean deadlineExceeded = false;
+        boolean capacityRejected = false;
+
+        for (CandidateWork item : work) {
+
+            CrawlResult result = item.result();
+
+            results.add(result);
+
+            deadlineExceeded |= item.deadlineExceeded
+                || item.visit.deadlineExceeded;
+            capacityRejected |= item.capacityRejected;
+
+            LOG.atInfo()
+                    .addKeyValue("requestId", requestId)
+                    .addKeyValue(
+                            "originalRank",
+                            item.candidate.originalRank())
+                    .addKeyValue("host", item.visit.host)
+                    .addKeyValue(
+                            "requests", item.visit.requests)
+                    .addKeyValue("partial", result.partial())
+                    .log("crawler_complete");
+        }
+
+        return new CrawlBatch(
+                results,
+                deadlineExceeded,
+                capacityRejected
+        );
+    }
+        private void runPhase(
+            List<CandidateWork> work,
+            long deadline,
+            boolean rootPhase) {
+
+        for (int start = 0;
+                start < work.size();
+                start += PER_QUERY_LIMIT) {
+
+            int end = Math.min(
+                    start + PER_QUERY_LIMIT,
+                    work.size()
+            );
+
+            Map<CandidateWork, Future<?>> futures =
+                    new LinkedHashMap<>();
+
+            for (int i = start; i < end; i++) {
+
+                CandidateWork item = work.get(i);
+
+                                if (Thread.currentThread().isInterrupted()
+                        || clock.getAsLong() - deadline >= 0) {
+
+                    item.deadlineExceeded = true;
+
+                    item.visit.record(
+                            DEADLINE_EXCEEDED,
+                            rootPhase ? ROOT : CHILD,
+                            rootPhase ? 0 : 1,
+                            null
+                    );
+
+                    continue;
+                }
+
+                try {
+
+                    Future<?> future =
+                            CRAWL_POOL.submit(() -> {
+
+                                if (rootPhase) {
+                                    item.fetchRoot();
+                                } else {
+                                    item.expandRoot();
+                                }
+                            });
+
+                    futures.put(item, future);
+
+                } catch (RejectedExecutionException e) {
+
+                    item.capacityRejected = true;
+
+                    item.visit.record(
+                            CAPACITY_REJECTED,
+                            rootPhase ? ROOT : CHILD,
+                            rootPhase ? 0 : 1,
+                            null
+                    );
+                }
+            }
+
+            for (var entry : futures.entrySet()) {
+
+                CandidateWork item = entry.getKey();
+                Future<?> future = entry.getValue();
+
+                try {
+
+                    if (future.isDone()) {
+
+                        future.get();
+
+                    } else {
+
+                        long remaining =
+                                deadline - clock.getAsLong();
+
+                        if (remaining <= 0) {
+
+                            throw new TimeoutException();
+                        }
+
+                        future.get(
+                                remaining,
+                                TimeUnit.NANOSECONDS
+                        );
+                    }
+
+                                } catch (TimeoutException e) {
+
+                    item.deadlineExceeded = true;
+                    future.cancel(true);
+
+                    item.visit.record(
+                            DEADLINE_EXCEEDED,
+                            rootPhase ? ROOT : CHILD,
+                            rootPhase ? 0 : 1,
+                            null
+                    );
+
+                } catch (InterruptedException e) {
+
+                    item.deadlineExceeded = true;
+                    future.cancel(true);
+
+                    for (Future<?> pending : futures.values()) {
+                        pending.cancel(true);
+                    }
+
+                    Thread.currentThread().interrupt();
+
+                } catch (ExecutionException
+                        | CancellationException e) {
+
+                    item.visit.record(
+                            FETCH_FAILED,
+                            rootPhase ? ROOT : CHILD,
+                            rootPhase ? 0 : 1,
+                            null
+                    );
+                }
+            }
+
+            CRAWL_POOL.purge();
+        }
+    }
+        private final class CandidateWork {
+
+        final SearchCandidate candidate;
+        final URI rootUri;
+        final Visit visit;
+
+        volatile WebPage rootPage;
+        volatile WebNode completedTree;
+
+        volatile boolean rootFinished;
+        volatile boolean expansionFinished;
+
+        boolean deadlineExceeded;
+        boolean capacityRejected;
+
+        CandidateWork(
+                SearchCandidate candidate,
+                long deadline,
+                String requestId) {
+
+            this.candidate = candidate;
+            this.rootUri =
+                    CrawlUrls.canonical(candidate.url());
+
+            this.visit = new Visit(
+                    rootUri == null
+                            ? "unknown" : rootUri.getHost(),
+                    deadline,
+                    true,
+                    requestId,
+                    candidate.originalRank()
+            );
+        }
+
+        void fetchRoot() {
+
+            if (rootUri == null) {
+
+                visit.record(
+                        POLICY_BLOCKED, ROOT, 0, null
+                );
+
+            } else {
+
+                rootPage = visit.fetchPage(rootUri, 0);
+            }
+
+            rootFinished = true;
+        }
+
+        void expandRoot() {
+
+            if (rootPage != null) {
+
+                completedTree =
+                        visit.expandPage(rootPage, 0);
+            }
+
+            expansionFinished = true;
+        }
+
+        CrawlResult result() {
+
+            WebNode tree = completedTree;
+
+            if (tree == null && rootPage != null) {
+
+                tree = new WebNode(
+                        rootPage, List.of()
+                );
+            }
+
+            boolean partial =
+                    deadlineExceeded
+                    || capacityRejected
+                    || !rootFinished
+                    || !expansionFinished
+                    || tree == null
+                    || visit.partial;
+
+            return new CrawlResult(tree, partial);
+        }
+    }
 
     private final class Visit {
 
@@ -156,8 +464,9 @@ public class WebCrawler {
         final Map<URI, CrawlFailure> unavailablePolicies =
                 new HashMap<>();
 
-        int requests;
-        boolean partial;
+        volatile int requests;
+        volatile boolean partial;
+        volatile boolean deadlineExceeded;
 
         Visit(
                 String host,
@@ -185,6 +494,9 @@ public class WebCrawler {
 
             boolean normalLimit =
                     reason == DEPTH_LIMIT || reason == PAGE_LIMIT;
+                    if (reason == DEADLINE_EXCEEDED) {
+                        deadlineExceeded = true;
+                    }
 
             if (!normalLimit || !ranked) {
                 partial = true;
@@ -315,12 +627,25 @@ public class WebCrawler {
 
         WebNode node(URI uri, int depth) {
 
+            WebPage page = fetchPage(uri, depth);
+
+            if (page == null) {
+                return null;
+            }
+
+            return expandPage(page, depth);
+        }
+
+        // Fetch one page without recursively visiting its children.
+        WebPage fetchPage(URI uri, int depth) {
+
             CrawlFailure.Stage stage =
                     depth == 0 ? ROOT : CHILD;
 
             while (seen.add(uri)) {
 
                 try {
+
                     verifyRobots(uri);
 
                 } catch (IOException e) {
@@ -361,72 +686,17 @@ public class WebCrawler {
                     }
 
                     if (response.status != 200
-                            || !response.mediaType().equals("text/html")) {
+                            || !response.mediaType()
+                                    .equals("text/html")) {
 
                         throw new CrawlFailure(
                                 HTTP_ERROR, response.status
                         );
                     }
 
-                    WebPage page =
-                            CrawlHtml.parse(uri, response.html());
-
-                    List<WebNode> children = new ArrayList<>();
-
-                    int attempts = 0;
-
-                    for (String link : page.links()) {
-
-                        URI child = CrawlUrls.canonical(link);
-
-                        if (child == null
-                                || !host.equals(child.getHost())
-                                || seen.contains(child)) {
-                            continue;
-                        }
-
-                        if (depth >= MAX_DEPTH) {
-
-                            record(
-                                    DEPTH_LIMIT, CHILD,
-                                    depth + 1, null
-                            );
-
-                            continue;
-                        }
-
-                        if (attempts >= MAX_CHILDREN
-                                || requests >= MAX_REQUESTS) {
-
-                            record(
-                                    PAGE_LIMIT, CHILD,
-                                    depth + 1, null
-                            );
-
-                            continue;
-                        }
-
-                        if (expired()) {
-
-                            record(
-                                    DEADLINE_EXCEEDED, CHILD,
-                                    depth + 1, null
-                            );
-
-                            break;
-                        }
-
-                        attempts++;
-
-                        WebNode childNode =
-                                node(child, depth + 1);
-
-                        if (childNode != null) {
-                            children.add(childNode);
-                        }
-                    }
-
-                    return new WebNode(page, children);
+                    return CrawlHtml.parse(
+                            uri, response.html()
+                    );
 
                 } catch (IOException e) {
 
@@ -442,6 +712,68 @@ public class WebCrawler {
             }
 
             return null;
+        }
+
+        // Expand an already fetched page into a website tree.
+        WebNode expandPage(WebPage page, int depth) {
+
+            List<WebNode> children = new ArrayList<>();
+
+            int attempts = 0;
+
+            for (String link : page.links()) {
+
+                URI child = CrawlUrls.canonical(link);
+
+                if (child == null
+                        || !host.equals(child.getHost())
+                        || seen.contains(child)) {
+
+                    continue;
+                }
+
+                if (depth >= MAX_DEPTH) {
+
+                    record(
+                            DEPTH_LIMIT, CHILD,
+                            depth + 1, null
+                    );
+
+                    continue;
+                }
+
+                if (attempts >= MAX_CHILDREN
+                        || requests >= MAX_REQUESTS) {
+
+                    record(
+                            PAGE_LIMIT, CHILD,
+                            depth + 1, null
+                    );
+
+                    continue;
+                }
+
+                if (expired()) {
+
+                    record(
+                            DEADLINE_EXCEEDED, CHILD,
+                            depth + 1, null
+                    );
+
+                    break;
+                }
+
+                attempts++;
+
+                WebNode childNode =
+                        node(child, depth + 1);
+
+                if (childNode != null) {
+                    children.add(childNode);
+                }
+            }
+
+            return new WebNode(page, children);
         }
     }
 }
