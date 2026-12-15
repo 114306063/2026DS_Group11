@@ -1,5 +1,6 @@
 package com.example.moogle.service;
 
+import com.example.moogle.SearchSettings;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.RankedSearchResult;
@@ -27,7 +28,7 @@ class RankedSearchCacheTest {
             "ORIGINAL", null, null, null));
 
     private final AtomicLong clock = new AtomicLong();
-    private final RankedSearchCache cache = new RankedSearchCache(clock::get);
+    private final RankedSearchCache cache = new RankedSearchCache(clock::get, new SearchSettings.Cache(100, 600));
 
     @Test
     void normalizesBothQueriesAndStoresAnImmutableSnapshot() {
