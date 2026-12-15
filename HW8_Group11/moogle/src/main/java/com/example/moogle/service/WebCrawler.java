@@ -109,14 +109,26 @@ public class WebCrawler {
                     }
                     WebPage page = CrawlHtml.parse(uri, response.html());
                     List<WebNode> children = new ArrayList<>();
-                    int attempts = 0;
+                                        int attempts = 0;
                     for (String link : page.links()) {
-                        URI child = URI.create(link);
-                        if (!host.equals(child.getHost())) continue;
-                        if (depth == 2 || attempts++ >= 3 || requests >= 10 || clock.getAsLong() - deadline >= 0) {
-                            if (!seen.contains(child)) partial = true;
+                        URI child = CrawlUrls.canonical(link);
+
+                        // Ignore invalid, external, self and previously visited links.
+                        if (child == null || !host.equals(child.getHost())
+                                || seen.contains(child)) {
                             continue;
                         }
+
+                        // Preserve the existing crawl limits and partial behavior.
+                        if (depth == 2 || attempts >= 3 || requests >= 10
+                                || clock.getAsLong() - deadline >= 0) {
+                            partial = true;
+                            continue;
+                        }
+
+                        // Only a new eligible child consumes an attempt.
+                        attempts++;
+
                         WebNode childNode = node(child, depth + 1);
                         if (childNode != null) children.add(childNode);
                     }

@@ -45,7 +45,9 @@ class WebCrawlerTest {
             assertFalse(result.root().page().bodyText().matches(".*(secret|hidden).*"));
             assertEquals(1, result.root().children().size());
             assertTrue(result.root().children().get(0).children().isEmpty());
-            assertEquals(List.of("/robots.txt", "/", "/a"), requests);
+            // Duplicate links no longer consume child attempts,
+            // so /extra is now attempted.
+            assertEquals(List.of("/robots.txt", "/", "/a", "/extra"), requests);
         }
     }
 
@@ -131,5 +133,192 @@ class WebCrawlerTest {
         }
         assertTrue(PublicPageFetcher.publicV4(InetAddress.getByName("93.184.215.14")));
         assertEquals(origin + "/a?track=1", CrawlUrls.canonical("HTTPS://MUSIC.EXAMPLE:443/a?track=1#top").toString());
+    }
+    @Test
+    void duplicateAndSelfLinksDoNotConsumeChildAttempts() {
+        html("/", """
+                <a href='/'>Self</a>
+                <a href='/a'>A</a>
+                <a href='/a'>Duplicate A</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                """);
+
+        html("/a", "Page A");
+        html("/b", "Page B");
+        html("/c", "Page C");
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertEquals(3, result.root().children().size());
+
+        assertEquals(
+                List.of(origin + "/a", origin + "/b", origin + "/c"),
+                result.root().children().stream()
+                        .map(node -> node.page().url())
+                        .toList()
+        );
+
+        assertEquals(
+                List.of("/robots.txt", "/", "/a", "/b", "/c"),
+                requests
+        );
+
+        assertFalse(result.partial());
+    }
+
+    @Test
+    void canonicalEquivalentLinksDoNotConsumeExtraAttempts() {
+        html("/", """
+                <a href='/a'>A</a>
+                <a href='/a#top'>Fragment</a>
+                <a href='/folder/../a'>Normalized path</a>
+                <a href='https://MUSIC.EXAMPLE:443/a'>Same URL</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                """);
+
+        html("/a", "Page A");
+        html("/b", "Page B");
+        html("/c", "Page C");
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertEquals(3, result.root().children().size());
+
+        assertEquals(
+                List.of("/robots.txt", "/", "/a", "/b", "/c"),
+                requests
+        );
+
+        assertFalse(result.partial());
+    }
+
+    @Test
+    void sharedChildIsFetchedOnlyOnceAcrossDifferentNodes() {
+        html("/", """
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                """);
+
+        html("/a", "<a href='/shared'>Shared</a>");
+
+        html("/b", """
+                <a href='/shared'>Duplicate shared</a>
+                <a href='/x'>X</a>
+                <a href='/y'>Y</a>
+                <a href='/z'>Z</a>
+                """);
+
+        html("/shared", "Shared page");
+        html("/x", "Page X");
+        html("/y", "Page Y");
+        html("/z", "Page Z");
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertEquals(2, result.root().children().size());
+        assertEquals(1,
+                Collections.frequency(requests, "/shared"));
+
+        var secondChild = result.root().children().get(1);
+
+        assertEquals(3, secondChild.children().size());
+
+        assertEquals(
+                List.of(origin + "/x", origin + "/y", origin + "/z"),
+                secondChild.children().stream()
+                        .map(node -> node.page().url())
+                        .toList()
+        );
+
+        assertFalse(result.partial());
+    }
+
+    @Test
+    void linksBackToRootDoNotCreateCycles() {
+        html("/", "<a href='/a'>A</a>");
+
+        html("/a", """
+                <a href='/'>Back to root</a>
+                <a href='/a'>Self</a>
+                """);
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertEquals(1, result.root().children().size());
+        assertTrue(result.root().children().get(0)
+                .children().isEmpty());
+
+        assertEquals(
+                List.of("/robots.txt", "/", "/a"),
+                requests
+        );
+
+        assertFalse(result.partial());
+    }
+
+    @Test
+    void failedUniqueChildStillConsumesOneAttempt() {
+        html("/", """
+                <a href='/missing'>Missing</a>
+                <a href='/missing'>Duplicate missing</a>
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                <a href='/c'>C</a>
+                """);
+
+        html("/a", "Page A");
+        html("/b", "Page B");
+        html("/c", "Page C");
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertTrue(result.partial());
+        assertEquals(2, result.root().children().size());
+
+        assertEquals(
+                List.of("/robots.txt", "/", "/missing", "/a", "/b"),
+                requests
+        );
+
+        assertFalse(requests.contains("/c"));
+    }
+
+    @Test
+    void distinctChildrenPreserveHtmlOrderAndAttemptLimit() {
+        html("/", """
+                <a href='/c'>C</a>
+                <a href='/a'>A</a>
+                <a href='/b'>B</a>
+                <a href='/d'>D</a>
+                """);
+
+        html("/a", "Page A");
+        html("/b", "Page B");
+        html("/c", "Page C");
+        html("/d", "Page D");
+
+        var result = crawler.crawl(origin);
+
+        assertNotNull(result.root());
+        assertEquals(3, result.root().children().size());
+
+        assertEquals(
+                List.of(origin + "/c", origin + "/a", origin + "/b"),
+                result.root().children().stream()
+                        .map(node -> node.page().url())
+                        .toList()
+        );
+
+        assertEquals(
+                List.of("/robots.txt", "/", "/c", "/a", "/b"),
+                requests
+        );
     }
 }
