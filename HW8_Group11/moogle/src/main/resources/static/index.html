@@ -110,6 +110,7 @@
     border-radius: 999px; color: var(--text); font-size: 13px; overflow-wrap: anywhere;
   }
   .result-domain { background: #fff; border-color: #fff; color: var(--bg); }
+  .rank-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; }
   .subpage-section { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--muted); }
   .subpage-heading { margin: 0 0 4px; font-size: 14px; font-weight: 700; }
   .subpages { list-style: none; margin: 0; padding: 0; }
@@ -181,7 +182,9 @@
   const statusBox = document.getElementById('status');
   const resultsBox = document.getElementById('results');
   const suggestionsBox = document.getElementById('suggestions');
-  const ranked = new URLSearchParams(location.search).get('ranked') === '1';
+  const pageParams = new URLSearchParams(location.search);
+  const ranked = pageParams.get('ranked') === '1';
+  const previewV12 = ranked && pageParams.get('version') === '1.2';
   const scoreFormat = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
   let latestRequest = 0;
 
@@ -264,8 +267,13 @@
     if (description) addText(info, 'summary', description);
     if (ranked) {
       const scored = hasScore(result);
-      addText(info, 'host', scored
-        ? '網站總分 ' + scoreFormat.format(result.siteScore) : '未評分');
+      const meta = document.createElement('div');
+      meta.className = 'rank-meta';
+      const scoreLabel = scored ? '網站總分 ' + scoreFormat.format(result.siteScore)
+        : result.rankSource === 'SUMMARY' ? '摘要備援' : '未評分';
+      addText(meta, 'host', scoreLabel);
+      addText(meta, 'host rank-change', '原排名 ' + result.originalRank + ' → 現排名 ' + (index + 1));
+      info.appendChild(meta);
       if (scored && result.partial) addText(info, 'host', '部分資料未取得');
       renderSubPages(info, result.subPages || []);
     }
@@ -334,6 +342,8 @@
         || typeof result.description !== 'string' || !Number.isInteger(result.originalRank)
         || typeof result.partial !== 'boolean') return false;
 
+    if (result.rankSource !== undefined && !validRankSource(result)) return false;
+
     if (result.scored === undefined) {
       return Number.isFinite(result.pageScore) && Number.isFinite(result.siteScore);
     }
@@ -347,6 +357,20 @@
       && result.subPages.every(page => page && typeof page.title === 'string'
         && typeof page.url === 'string' && Number.isInteger(page.depth) && page.depth > 0
         && Number.isFinite(page.pageScore));
+  }
+
+  function validRankSource(result) {
+    switch (result.rankSource) {
+      case 'WEB':
+        return result.scored === true && Number.isFinite(result.rankScore) && result.fallbackScore === null;
+      case 'SUMMARY':
+        return result.scored === false && Number.isFinite(result.rankScore)
+          && result.fallbackScore === result.rankScore;
+      case 'ORIGINAL':
+        return result.scored === false && result.rankScore === null && result.fallbackScore === null;
+      default:
+        return false;
+    }
   }
 
   function parseResults(data) {
@@ -413,7 +437,8 @@
       }
 
       const endpoint = ranked ? '/api/search/ranked' : '/api/search';
-      const response = await fetch(endpoint + '?q=' + encodeURIComponent(q));
+      const version = previewV12 ? '&version=1.2' : '';
+      const response = await fetch(endpoint + '?q=' + encodeURIComponent(q) + version);
       if (!response.ok) throw new Error('搜尋請求失敗');
       const results = parseResults(await response.json());
       if (request !== latestRequest) return;

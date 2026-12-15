@@ -24,4 +24,6 @@ Unbounded（標題）與 Noto Sans TC（內文）；備援 Microsoft JhengHei / 
 - 無結果：明確提示更換字詞。HTTP 非2xx/格式錯誤：顯示可重試錯誤，不能與無結果混淆。完成或失敗後停止載入動畫，只更新最新請求。
 - 網頁標題/摘要/URL 皆不可信；文字以 textContent 插入，不將外部內容放入 innerHTML。驗證連結為 http/https，再設 href；新分頁保留 rel=noopener noreferrer。保留鍵盤 focus、aria-live、可讀錯誤；顏色不是唯一狀態指示。
 
-首頁沿用舊搜尋 Map；`/?ranked=1` 讀取排名陣列並依 API 順序逐項呈現。fixture 供測試使用。
+排名卡片以次要文字顯示「原排名 → 現排名」。原排名取 API 的 originalRank，現排名取陣列位置（從 1 起算）。
+
+首頁沿用舊搜尋 Map，`/?ranked=1` 讀取排名陣列並依 API 順序呈現。明確開啟 `/?ranked=1&version=1.2` 時向同一排名 API 要求 v1.2，頁面仍可呈現 v1.1 回應。WEB 顯示正式網站總分和實際子頁分數，SUMMARY 標示「摘要備援」，ORIGINAL 標示「未評分」。共同排序分暫不顯示。標籤以 API 回傳文字顯示。fixture 供測試使用。
