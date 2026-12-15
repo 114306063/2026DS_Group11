@@ -3,6 +3,7 @@ package com.example.moogle.service;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.PageRelevance;
+import com.example.moogle.model.RankedSearchResult;
 import com.example.moogle.model.RankedSiteScore;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
@@ -87,6 +88,13 @@ final class RankingV12 {
 
     static List<Result> sort(List<Result> candidates) {
         return candidates.stream().sorted(ORDER).toList();
+    }
+
+    static List<RankedSearchResult> toResponse(List<Result> rankedResults) {
+        return rankedResults.stream()
+                .map(result -> new RankedSearchResult(result.candidate(), result.rankSource().name(),
+                        result.rankScore(), result.fallbackScore(), result.keywordMatched()))
+                .toList();
     }
 
     private static SearchResult unscored(SearchCandidate candidate, boolean partial, List<String> tags) {
