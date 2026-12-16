@@ -68,7 +68,7 @@ class AiOverviewServiceTest {
         var service = new AiOverviewService(ON, (q,s) -> {
             calls.incrementAndGet();
             assertEquals(200,q.codePointCount(0,q.length()));
-            assertEquals(420,s.get(0).description().length());
+            assertEquals(300,s.get(0).description().length());
             return answer(1);
         });
         assertEquals(Status.SUCCESS, service.summarize("a".repeat(300), List.of(
@@ -99,5 +99,25 @@ class AiOverviewServiceTest {
         var rows = new ArrayList<>(INPUT);
         rows.add(new SearchInput("Third", "https://example.net/third", "text"));
         assertEquals(Status.INVALID_RESPONSE, new AiOverviewService(ON, (q,s) -> answer(1,2,3)).summarize("song",rows).status());
+    }
+    @Test void unsupportedYearIsRejectedEvenIfAnotherSourceContainsIt() {
+        var rows = List.of(new SearchInput("A", "https://example.com/a", "Released in 2000."),
+                new SearchInput("B", "https://example.org/b", "Released in 2001."));
+        var service = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(Map.of("heading", "Music",
+                "items", List.of(Map.of("text", "Released in 2001.", "sourceIds", List.of(1)))))));
+        assertEquals(Status.INVALID_RESPONSE, service.summarize("music", rows).status());
+    }
+    @Test void supportedYearSurvivesAndUnsupportedItemIsDropped() {
+        var rows = List.of(new SearchInput("A", "https://example.com/a", "Released in 2000."));
+        var service = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(Map.of("heading", "Music",
+                "items", List.of(Map.of("text", "Released in 2000.", "sourceIds", List.of(1)),
+                        Map.of("text", "Award in 2005.", "sourceIds", List.of(1)))))));
+        var result = service.summarize("music", rows);
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(1, result.sections().get(0).items().size());
+    }
+    @Test void preservesWholeSentenceWhenClippingEvidence() {
+        String first = "字".repeat(180) + "。";
+        assertEquals(first, AiOverviewService.evidenceText(first + "後".repeat(300)));
     }
 }

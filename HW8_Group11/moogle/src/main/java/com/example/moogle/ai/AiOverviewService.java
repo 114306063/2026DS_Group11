@@ -3,12 +3,15 @@ package com.example.moogle.ai;
 import java.net.URI;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 import com.example.moogle.ai.AiOverviewModels.*;
 
 /** Independent, bounded, optional summarization. Does not fetch URLs or alter ranking. */
 public final class AiOverviewService {
     private static final int MAX_SOURCES = 3;
     private static final int MAX_INPUT_RESULTS = 5;
+    private static final int DESCRIPTION_LIMIT = 300;
+    private static final Pattern YEAR = Pattern.compile("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])");
     private static final int CACHE_LIMIT = 32;
     private static final long CACHE_TTL = TimeUnit.MINUTES.toNanos(10);
     private static final System.Logger LOG = System.getLogger(AiOverviewService.class.getName());
@@ -36,7 +39,7 @@ public final class AiOverviewService {
         return overview;
     }
     private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4), task -> {
+            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1), task -> {
                 Thread t = new Thread(task, "moogle-ai");
                 t.setDaemon(true);
                 return t;
@@ -101,14 +104,15 @@ public final class AiOverviewService {
             if (row == null) continue;
             String url = safeUrl(row.url());
             String title = clean(row.title(), 100);
-            String description = clean(row.description(), 420);
+            String description = evidenceText(row.description());
             if (url == null || title.isBlank() || description.isBlank() || !seen.add(url)) continue;
             // Simple priority heuristic, not a guarantee of factual authority.
             String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
             String label = title.toLowerCase(Locale.ROOT);
             boolean low = host.equals("douyin.com") || host.endsWith(".douyin.com")
                     || host.equals("tiktok.com") || host.endsWith(".tiktok.com")
-                    || label.matches(".*(第.{0,6}次作業|homework|assignment).*" );
+                    || label.matches(".*(第.{0,6}次作業|homework|assignment).*" )
+                    || label.matches("(?i)^(kugou[0-9]*|酷狗音樂|酷狗音乐|首頁|首页|home)$");
             (low ? lowerPriority : sources).add(new Source(0, title, url, description));
         }
         sources.addAll(lowerPriority);
@@ -118,6 +122,29 @@ public final class AiOverviewService {
             selected.add(new Source(selected.size() + 1, source.title(), source.url(), source.description()));
         }
         return List.copyOf(selected);
+    }
+
+    // Prefer a complete sentence boundary when it retains enough evidence.
+    // Do not translate or invent facts during preprocessing.
+    static String evidenceText(String input) {
+        String full = clean(input, 2000).replaceAll("\\s+", " ");
+        String clipped = clean(full, DESCRIPTION_LIMIT);
+        if (clipped.equals(full)) return clipped;
+        int end = Math.max(Math.max(clipped.lastIndexOf('。'), clipped.lastIndexOf('！')),
+                Math.max(clipped.lastIndexOf('？'), clipped.lastIndexOf(". ")));
+        return end >= 150 ? clipped.substring(0, end + 1).strip() : clipped;
+    }
+
+    // Narrow lexical safeguard: every explicit year must appear in cited input.
+    // This is not semantic fact checking, and cannot verify locations or associations.
+    private static boolean yearsSupported(String content, Set<Integer> citations, List<Source> sources) {
+        var evidence = new StringBuilder();
+        for (Source source : sources) {
+            if (citations.contains(source.id())) evidence.append(source.title()).append(' ').append(source.description()).append(' ');
+        }
+        var allowed = new HashSet<String>();
+        YEAR.matcher(evidence).results().forEach(match -> allowed.add(match.group()));
+        return YEAR.matcher(content).results().allMatch(match -> allowed.contains(match.group()));
     }
 
     private static String safeUrl(String input) {
@@ -168,11 +195,13 @@ public final class AiOverviewService {
                     citations.add((int) value);
                 }
                 if (citations.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
+                if (!yearsSupported(content, citations, sources)) continue;
                 used.addAll(citations);
                 cleanItems.add(new Item(content, List.copyOf(citations)));
             }
-            validated.add(new Section(heading, cleanItems));
+            if (!cleanItems.isEmpty()) validated.add(new Section(heading, cleanItems));
         }
+        if (validated.isEmpty()) return Overview.empty(Status.INVALID_RESPONSE);
         return new Overview(Status.SUCCESS, validated,
                 sources.stream().filter(s -> used.contains(s.id())).toList());
     }

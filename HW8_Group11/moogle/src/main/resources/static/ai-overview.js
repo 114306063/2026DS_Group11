@@ -67,22 +67,27 @@
     reset(); const token = generation;
     if (!anchor || !Array.isArray(results) || !results.length) return;
     const controller = new AbortController(); active = controller;
-    let p = null; const timer = setTimeout(() => controller.abort(), 125000);
+    let p = null, ticker = null; const timer = setTimeout(() => controller.abort(), 125000);
     try {
       const config = await fetch('/api/ai/overview', {signal: controller.signal});
       if (!config.ok || !(await config.json()).enabled || token !== generation) return;
       p = panel(anchor); const loading = element('p', 'moogle-ai-loading', '正在整理搜尋來源…'); loading.setAttribute('role', 'status'); p.append(loading);
+      const started = Date.now();
+      ticker = setInterval(() => {
+        const seconds = Math.floor((Date.now() - started) / 1000);
+        loading.textContent = '正在整理搜尋來源… 已經過 ' + seconds + ' 秒（一般搜尋結果可先閱讀）';
+      }, 1000);
       const rows = results.slice(0, 5).map(r => ({title: String(r.title || '').slice(0, 400), url: String(r.url || '').slice(0, 2048), description: String(r.description || '').slice(0, 2000)}));
       const response = await fetch('/api/ai/overview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:query.slice(0,400), results:rows}), signal:controller.signal});
       if (!response.ok) throw Error('unavailable'); const data = await response.json();
-      if (token !== generation) return; loading.remove();
+      if (token !== generation) return; clearInterval(ticker); loading.remove();
       if (data.status !== 'SUCCESS') {
         const message = {TIMEOUT:'智慧摘要生成逾時，請稍後重試。', BUSY:'AI 正在處理其他查詢，請稍後重試。', INSUFFICIENT_DATA:'目前沒有足夠的搜尋摘要素材。', INVALID_RESPONSE:'AI 未能產生有效摘要，請參考一般搜尋結果。'};
         p.append(element('p','moogle-ai-note', message[data.status] || '智慧摘要暫時無法使用，請參考一般搜尋結果。')); return;
       }
       render(p, data);
     } catch { if (token === generation && p) { p.querySelector('.moogle-ai-loading')?.remove(); p.append(element('p','moogle-ai-note','智慧摘要暫時無法使用，請參考一般搜尋結果。')); } }
-    finally { clearTimeout(timer); if (token === generation) active = null; }
+    finally { clearInterval(ticker); clearTimeout(timer); if (token === generation) active = null; }
   }
   window.MoogleAI = {reset, start};
 })();

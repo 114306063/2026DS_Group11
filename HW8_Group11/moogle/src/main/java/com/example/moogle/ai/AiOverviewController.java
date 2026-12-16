@@ -10,7 +10,7 @@ import com.example.moogle.ai.AiOverviewModels.*;
 @RequestMapping("/api/ai/overview")
 public class AiOverviewController {
     private final AiOverviewService service;
-    private final Semaphore slots = new Semaphore(2);
+    private final Semaphore slots = new Semaphore(1);
     private final boolean enabled;
 
     public AiOverviewController() {
