@@ -1,0 +1,78 @@
+package com.example.moogle.ai;
+
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import com.example.moogle.ai.AiOverviewModels.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AiOverviewServiceTest {
+    private static final AiOverviewSettings ON = new AiOverviewSettings(true, "qwen2.5:3b", Duration.ofSeconds(3));
+    private static final List<SearchInput> INPUT = List.of(
+            new SearchInput("Song", "https://example.com/song", "A music recording."),
+            new SearchInput("Album", "https://example.org/album", "A related album."));
+    private static Map<String, Object> answer(Object... ids) {
+        return Map.of("sections", List.of(Map.of("heading", "Music", "items", List.of(
+                Map.of("text", "A music recording.", "sourceIds", List.of(ids))))));
+    }
+    @Test void validOutputUsesOnlyOriginalCitations() {
+        var result = new AiOverviewService(ON, (q,s) -> answer(2,2)).summarize("song", INPUT);
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(List.of(2), result.sections().get(0).items().get(0).sourceIds());
+        assertEquals("https://example.org/album", result.sources().get(0).url());
+    }
+    @Test void disabledNeverCallsProvider() {
+        var off = AiOverviewSettings.from(Map.of());
+        assertEquals(Status.DISABLED, new AiOverviewService(off, (q,s) -> {throw new AssertionError();})
+                .summarize("song", INPUT).status());
+    }
+    @Test void insufficientDataNeverCallsProvider() {
+        var service = new AiOverviewService(ON, (q,s) -> {throw new AssertionError();});
+        assertEquals(Status.INSUFFICIENT_DATA, service.summarize("song", List.of()).status());
+        assertEquals(Status.INSUFFICIENT_DATA, service.summarize(" ", INPUT).status());
+    }
+    @Test void rejectsInvalidCitationIds() {
+        for (Object id : List.of(0,3,1.5,"1")) {
+            var result = new AiOverviewService(ON, (q,s) -> answer(id)).summarize("song", INPUT);
+            assertEquals(Status.INVALID_RESPONSE, result.status());
+            assertTrue(result.sections().isEmpty());
+        }
+    }
+    @Test void malformedOrUncitedResponseRejected() {
+        assertEquals(Status.INVALID_RESPONSE, new AiOverviewService(ON, (q,s) -> Map.of())
+                .summarize("song", INPUT).status());
+        assertEquals(Status.INVALID_RESPONSE, new AiOverviewService(ON, (q,s) -> answer())
+                .summarize("song", INPUT).status());
+    }
+    @Test void providerFailureDegradesWithoutThrowing() {
+        assertEquals(Status.UNAVAILABLE, new AiOverviewService(ON, (q,s) -> {throw new IllegalStateException();})
+                .summarize("song", INPUT).status());
+    }
+    @Test void timeoutDoesNotWaitForSlowProvider() {
+        var settings = new AiOverviewSettings(true,"model",Duration.ofMillis(100));
+        assertEquals(Status.TIMEOUT, new AiOverviewService(settings,(q,s) -> {
+            Thread.sleep(10000); return answer(1);
+        }).summarize("song",INPUT).status());
+    }
+    @Test void preservesOrderAndRejectsUnsafeOrDuplicateSources() {
+        var inputs = List.of(INPUT.get(0), INPUT.get(0), new SearchInput("bad","javascript:alert(1)","x"),
+                INPUT.get(1), new SearchInput("empty","https://example.net",""),
+                new SearchInput("sixth","https://example.net/six","not selected"));
+        var sources = AiOverviewService.selectSources(inputs);
+        assertEquals(List.of("Song","Album"), sources.stream().map(Source::title).toList());
+        assertEquals(List.of(1,2), sources.stream().map(Source::id).toList());
+    }
+    @Test void boundsInputAndCallsOnce() {
+        var calls = new AtomicInteger();
+        var service = new AiOverviewService(ON, (q,s) -> {
+            calls.incrementAndGet();
+            assertEquals(200,q.codePointCount(0,q.length()));
+            assertEquals(1000,s.get(0).description().length());
+            return answer(1);
+        });
+        assertEquals(Status.SUCCESS, service.summarize("a".repeat(300), List.of(
+                new SearchInput("song","https://example.com","x".repeat(3000)))).status());
+        assertEquals(1,calls.get());
+    }
+}
