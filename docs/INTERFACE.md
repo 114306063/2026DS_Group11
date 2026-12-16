@@ -127,3 +127,9 @@ v1.2 維持 HTTP 陣列、400／500／502／503／504 及既有錯誤代碼。�
 - 舊頁分 `Σ weight × (3 × min(titleCount,5) + min(bodyCount,5))`，同一詞不重疊，不同詞各自計數，保留負分。舊網站總分用同一 DFS 深度衰減，未評分一律排最後。沿用 [v1.1 fixture](fixtures/ranked-results.json) 與原有測試。
 - 建議詞仍用 `GET /api/search/suggestions?q=...`，history 和 related 合計 8 筆、先歷史再固定後綴、正規化去重。歷史只存查詢與次數，最多 500 個不同詞、重啟清空，原有次數與文字排序及顯示方式不變。
 - `music_keywords.csv` 與 `music_sites.csv` 沿用 Maven classpath 打包。首頁切換、公開部署與 v1.2 效能功能的啟用均在相應驗收後另行處理。
+
+## 階段四 v1.2 回應標頭
+
+v1.2 ranked 回應可附加 X-Moogle-Related-Keywords，其值採 UTF-8 JSON 字串陣列的無 padding Base64 URL-safe 編碼。使用 B 的兩參數介面及當次最終排名結果，cache hit 沿用同批候選。空結果、素材不足或萃取失敗時省略標頭。舊 ranked JSON 與 AI 快照標頭維持相容。
+
+頁面建議詞合計最多八筆。「相關關鍵字」至多六筆。「你可能還想搜...」先顯示最多兩筆近期熱門搜尋，再由固定後綴填補剩餘空位。前端依正規化文字跨區去重。
