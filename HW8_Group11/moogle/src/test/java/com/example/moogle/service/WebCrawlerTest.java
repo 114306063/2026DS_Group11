@@ -32,6 +32,41 @@ class WebCrawlerTest {
 
     void html(String path, String body) { pages.put(path, reply(200, "text/html", body)); }
 
+    @Test void unreservedEscapesDoNotConsumeExtraChildSlots() {
+        html("/", """
+                <a href="/%61">A</a><a href="/a">duplicate</a>
+                <a href="/b">B</a><a href="/c">C</a>
+                """);
+        html("/a", "A");
+        html("/b", "B");
+        html("/c", "C");
+
+        var result = crawler.crawl(origin);
+        assertEquals(List.of("/robots.txt", "/", "/a", "/b", "/c"), requests);
+        assertEquals(3, result.root().children().size());
+        assertFalse(result.partial());
+    }
+
+    @Test void paddedBaseAndAnchorKeepRelativeLinksAndEncodedSpaces() {
+        html("/", """
+                <head><base href=" /albums/ "></head>
+                <body><a href="  track%20one  ">Track</a>
+                <a href=" https://other.example/ ">Other</a></body>
+                """);
+        html("/albums/track%20one", "Track");
+
+        var result = crawler.crawl(origin);
+        assertEquals(List.of("/robots.txt", "/", "/albums/track%20one"), requests);
+        assertFalse(result.partial());
+    }
+
+    @Test void canonicalUrlsPreserveDelimitersAndDecodeOnlyOnce() {
+        var uri = CrawlUrls.canonical(origin + "/%41%7e%2d%5F%2E%39%2f%2561?q=%61%26%3d%2B");
+        assertEquals(origin + "/A~-_.9%2F%2561?q=a%26%3D%2B", uri.toASCIIString());
+        assertEquals(uri, CrawlUrls.canonical(uri.toString()));
+        assertEquals(origin + "/song", CrawlUrls.canonical(origin + "/album/%2E%2e/song").toString());
+    }
+
     @Test void chineseLinksShareOneChildSlotAcrossEncodings() {
         html("/", """
                 <a href="/歌">歌</a><a href="/%e6%ad%8c">duplicate</a>
