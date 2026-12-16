@@ -156,6 +156,7 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
                 "curl",
                 "--disable",
                 "--silent",
+                "--compressed",
                 "--globoff",
                 "--noproxy", "*",
                 "--proto", "=http,https",
@@ -200,36 +201,7 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
 
             remaining(deadline);
 
-            String packet = new String(
-                    bytes, StandardCharsets.ISO_8859_1);
-
-            int end = packet.length() - 1;
-            int redirect = packet.lastIndexOf('\n', end - 1);
-            int type = packet.lastIndexOf('\n', redirect - 1);
-            int status = packet.lastIndexOf('\n', type - 1);
-
-            if (status < 0 || !packet.endsWith("\n")) {
-                throw new CrawlFailure(FETCH_FAILED);
-            }
-
-            if (status > MAX_BYTES) {
-                throw new CrawlFailure(RESPONSE_TOO_LARGE);
-            }
-
-            int httpStatus;
-
-            try {
-                httpStatus = Integer.parseInt(
-                        packet.substring(status + 1, type));
-            } catch (NumberFormatException e) {
-                throw new CrawlFailure(FETCH_FAILED);
-            }
-
-            return new WebCrawler.Reply(
-                    httpStatus,
-                    packet.substring(type + 1, redirect),
-                    packet.substring(redirect + 1, end),
-                    Arrays.copyOf(bytes, status));
+            return parseReply(bytes);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -244,6 +216,40 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
         } finally {
             process.destroyForcibly();
         }
+    }
+
+    // curl decompresses stdout. Enforce the body limit again after excluding its metadata.
+    static WebCrawler.Reply parseReply(byte[] bytes) throws CrawlFailure {
+        String packet = new String(
+                bytes, StandardCharsets.ISO_8859_1);
+
+        int end = packet.length() - 1;
+        int redirect = packet.lastIndexOf('\n', end - 1);
+        int type = packet.lastIndexOf('\n', redirect - 1);
+        int status = packet.lastIndexOf('\n', type - 1);
+
+        if (status < 0 || !packet.endsWith("\n")) {
+            throw new CrawlFailure(FETCH_FAILED);
+        }
+
+        if (status > MAX_BYTES) {
+            throw new CrawlFailure(RESPONSE_TOO_LARGE);
+        }
+
+        int httpStatus;
+
+        try {
+            httpStatus = Integer.parseInt(
+                    packet.substring(status + 1, type));
+        } catch (NumberFormatException e) {
+            throw new CrawlFailure(FETCH_FAILED);
+        }
+
+        return new WebCrawler.Reply(
+                httpStatus,
+                packet.substring(type + 1, redirect),
+                packet.substring(redirect + 1, end),
+                Arrays.copyOf(bytes, status));
     }
 
     private static byte[] readProcessOutput(Process process, long deadline)
