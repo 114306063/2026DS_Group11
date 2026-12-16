@@ -534,8 +534,12 @@
     };
     const reveal = q && setTimeout(() => {
       if (signal.aborted || request !== latestRequest) return;
-      statusBox.textContent = '搜尋中，正在取得網站資料並計算排名。';
-      if (!ranked) statusBox.textContent = '搜尋中，正在取得搜尋結果。';
+      statusBox.textContent = '搜尋中…';
+      const eq = document.createElement('div');
+      eq.className = 'eq';
+      eq.setAttribute('aria-hidden', 'true');
+      for (let i = 0; i < 4; i++) eq.appendChild(document.createElement('span'));
+      statusBox.appendChild(eq);
       waiting.hidden = false;
       record.classList.add('spin');
       updateElapsed();
