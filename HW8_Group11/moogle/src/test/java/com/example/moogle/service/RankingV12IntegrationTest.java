@@ -11,6 +11,8 @@ import com.example.moogle.model.WebNode;
 import com.example.moogle.model.WebPage;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -135,6 +137,43 @@ class RankingV12IntegrationTest {
         assertThatThrownBy(() -> RankingV12.rank(List.of(candidate("missing", 1)), batch(),
                 unexpectedSite(), candidate -> Optional.empty()))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void integratesSiteRankingAndTagsWithoutReinterpretingScores() {
+        var web = new SearchCandidate("web", "https://genius.com/web", "", 1);
+        var partial = new SearchCandidate("partial", "https://genius.com/partial", "", 2);
+        var backup = new SearchCandidate("summary", "https://genius.com/summary", "", 3);
+        var raw = new SearchCandidate("original", "https://genius.com/original", "", 4);
+        var child = new WebNode(new WebPage("https://genius.com/child", "child", "", List.of()), List.of());
+        var tags = new TagService(() -> new ByteArrayInputStream(
+                "host,tag\ngenius.com,歌詞網站\n".getBytes(StandardCharsets.UTF_8)));
+
+        var results = RankingV12.rankWithSiteServices(List.of(web, partial, backup, raw),
+                batch(new CrawlResult(new WebNode(root(web).page(), List.of(child)), false),
+                        new CrawlResult(new WebNode(root(partial).page(), List.of(child)), true),
+                        missingRoot(), missingRoot()),
+                new SiteRanker(new PageRanker()), tags,
+                page -> page.title().equals("child")
+                        ? new PageRelevance(12.0, 0.4, 0, 28, true, true)
+                        : new PageRelevance(10.0, 0.1, 0, 7, true, true),
+                candidate -> candidate.equals(backup) ? summaryScore(40) : Optional.empty());
+
+        assertThat(results).extracting(result -> result.rankSource())
+                .containsExactly("SUMMARY", "WEB", "WEB", "ORIGINAL");
+        assertThat(results).extracting(result -> result.rankScore()).containsExactly(30.0, 14.0, 14.0, null);
+        assertThat(results.get(1).candidate().pageScore()).isEqualTo(10.0);
+        assertThat(results.get(1).candidate().siteScore()).isEqualTo(16.0);
+        assertThat(results.get(1).candidate().subPages()).containsExactly(
+                new SubPageScore("child", "https://genius.com/child", 1, 12));
+        assertThat(results.get(1).candidate().tags()).containsExactly("歌詞網站", "爬取範圍內成功");
+        assertThat(List.of(results.get(0), results.get(2), results.get(3)))
+                .allSatisfy(result -> assertThat(result.candidate().tags()).containsExactly("歌詞網站"));
+        assertThat(List.of(results.get(0), results.get(3))).allSatisfy(result -> {
+            assertThat(result.candidate().scored()).isFalse();
+            assertThat(result.candidate().siteScore()).isNull();
+            assertThat(result.candidate().subPages()).isEmpty();
+        });
     }
 
     private static CrawlBatch batch(CrawlResult... results) {

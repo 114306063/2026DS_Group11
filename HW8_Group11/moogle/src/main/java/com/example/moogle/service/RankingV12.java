@@ -8,6 +8,7 @@ import com.example.moogle.model.RankedSiteScore;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
 import com.example.moogle.model.WebNode;
+import com.example.moogle.model.WebPage;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -26,6 +27,21 @@ final class RankingV12 {
             .thenComparing(result -> result.candidate().url());
 
     private RankingV12() {
+    }
+
+    static List<RankedSearchResult> rankWithSiteServices(
+            List<SearchCandidate> candidates, CrawlBatch crawlBatch, SiteRanker siteRanker, TagService tagService,
+            Function<WebPage, PageRelevance> scorePage,
+            Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
+        var ranked = rank(candidates, crawlBatch, root -> siteRanker.scoreRankedTree(root, scorePage), scoreSummary);
+        return toResponse(ranked.stream().map(result -> {
+            var search = result.candidate();
+            var tags = tagService.getRankedTags(search.url(), search.scored(), search.partial(), search.subPages());
+            var tagged = new SearchResult(search.title(), search.url(), search.description(), search.originalRank(),
+                    search.pageScore(), search.siteScore(), search.partial(), search.scored(), tags, search.subPages());
+            return new Result(tagged, result.rankSource(), result.rankScore(), result.fallbackScore(),
+                    result.keywordMatched());
+        }).toList());
     }
 
     static List<Result> rank(List<SearchCandidate> candidates, CrawlBatch crawlBatch,
