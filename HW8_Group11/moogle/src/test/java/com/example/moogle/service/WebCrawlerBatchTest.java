@@ -294,6 +294,32 @@ class WebCrawlerBatchTest {
     }
 
     @Test
+    void lateRootTimeoutOnlyMarksSitesWithUnfinishedWorkPartial() {
+        var clock = new AtomicLong();
+        var crawler = new WebCrawler((uri, limit) -> {
+            // The fourth root starts after the first three have finished.
+            if (uri.getHost().equals("site4.example")) clock.set(limit);
+            if (uri.getPath().equals("/robots.txt")) return reply(404, "text/plain", "");
+            String body = switch (uri.getHost()) {
+                case "site2.example" -> "<a href='/'>self</a><a href='https://other.example/'>external</a>";
+                case "site3.example" -> "<a href='/child'>pending</a>";
+                default -> "No links";
+            };
+            return reply(200, "text/html", body);
+        }, clock::get);
+
+        var batch = crawler.crawlCandidates(candidates(4), TimeUnit.SECONDS.toNanos(30));
+
+        assertTrue(batch.deadlineExceeded());
+        assertFalse(batch.capacityRejected());
+        var results = batch.results();
+        assertEquals(List.of(false, false, true, true),
+                results.stream().map(CrawlResult::partial).toList());
+        for (int i = 0; i < 3; i++) assertNotNull(results.get(i).root());
+        assertNull(results.get(3).root());
+    }
+
+    @Test
     void childDeadlineKeepsFetchedRoot() {
 
         var clock = new AtomicLong(0);
