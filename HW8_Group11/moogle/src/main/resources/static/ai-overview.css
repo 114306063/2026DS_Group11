@@ -1,4 +1,4 @@
-#moogle-ai-overview { max-width: 100%; margin: 0 0 18px; padding: clamp(14px,3vw,24px); border: 1px solid #7860b8; border-radius: 18px; background: linear-gradient(145deg,#33225d,#231943); color: #f4efff; overflow-wrap: anywhere; }
+#moogle-ai-overview { width: 100%; max-width: 100%; margin: 0 0 18px; padding: clamp(14px,3vw,24px); border: 1px solid #57477e; border-radius: 18px; background: linear-gradient(145deg,#2d214f,#201739); color: #f4efff; overflow-wrap: anywhere; }
 .moogle-ai-title { color:#dac5ff; font-size:18px; margin:0 0 12px; }
 .moogle-ai-section h3 { font-size:16px; margin:12px 0 6px; }
 .moogle-ai-section ul { padding-inline-start:22px; margin:6px 0 12px; }
@@ -12,3 +12,12 @@
 .moogle-ai-loading { color:#dac5ff; animation:moogle-ai-pulse 1.2s ease-in-out infinite; }
 @keyframes moogle-ai-pulse { 50% { opacity:.55; } }
 @media(prefers-reduced-motion:reduce) { .moogle-ai-loading { animation:none; } }
+
+.wrap > #moogle-ai-overview { max-width: 100%; margin-inline: 0; }
+.moogle-ai-section p { margin: 6px 0 12px; }
+.moogle-ai-section strong { color:#fff; }
+.moogle-ai-sources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); }
+.moogle-ai-sources .moogle-ai-source { display:flex; flex-direction:column; gap:3px; min-width:0; padding:10px; text-decoration:none; background:#ffffff08; }
+.moogle-ai-domain { color:#c1b5db; font-size:12px; overflow-wrap:anywhere; }
+.moogle-ai-source-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.moogle-ai-source:hover .moogle-ai-source-title { text-decoration:underline; }

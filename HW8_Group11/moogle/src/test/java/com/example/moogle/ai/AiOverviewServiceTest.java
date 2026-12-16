@@ -68,11 +68,36 @@ class AiOverviewServiceTest {
         var service = new AiOverviewService(ON, (q,s) -> {
             calls.incrementAndGet();
             assertEquals(200,q.codePointCount(0,q.length()));
-            assertEquals(1000,s.get(0).description().length());
+            assertEquals(420,s.get(0).description().length());
             return answer(1);
         });
         assertEquals(Status.SUCCESS, service.summarize("a".repeat(300), List.of(
                 new SearchInput("song","https://example.com","x".repeat(3000)))).status());
         assertEquals(1,calls.get());
+    }
+    @Test void cacheUsesExactEvidenceAndDoesNotCacheFailure() {
+        var calls = new AtomicInteger();
+        var service = new AiOverviewService(ON, (q,s) -> { calls.incrementAndGet(); return answer(1); });
+        assertEquals(Status.SUCCESS, service.summarize("song", INPUT).status());
+        assertEquals(Status.SUCCESS, service.summarize("song", INPUT).status());
+        assertEquals(1,calls.get());
+        service.summarize("song", List.of(new SearchInput("Song", "https://example.com/song", "Changed evidence")));
+        assertEquals(2,calls.get());
+        var failed = new AtomicInteger();
+        var bad = new AiOverviewService(ON, (q,s) -> { failed.incrementAndGet(); return Map.of(); });
+        bad.summarize("song", INPUT); bad.summarize("song", INPUT);
+        assertEquals(2,failed.get());
+    }
+    @Test void sourceSelectionDeprioritizesObviousLowQualityAndCapsAtThree() {
+        var rows = List.of(new SearchInput("第七次作業", "https://example.net/homework", "text"),
+                new SearchInput("Short video", "https://www.douyin.com/a", "text"), INPUT.get(0), INPUT.get(1),
+                new SearchInput("Music", "https://music.example/a", "text"));
+        var sources = AiOverviewService.selectSources(rows);
+        assertEquals(List.of("Song", "Album", "Music"), sources.stream().map(Source::title).toList());
+    }
+    @Test void rejectsOverbroadCitations() {
+        var rows = new ArrayList<>(INPUT);
+        rows.add(new SearchInput("Third", "https://example.net/third", "text"));
+        assertEquals(Status.INVALID_RESPONSE, new AiOverviewService(ON, (q,s) -> answer(1,2,3)).summarize("song",rows).status());
     }
 }

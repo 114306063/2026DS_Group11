@@ -7,9 +7,36 @@ import com.example.moogle.ai.AiOverviewModels.*;
 
 /** Independent, bounded, optional summarization. Does not fetch URLs or alter ranking. */
 public final class AiOverviewService {
-    private static final int MAX_SOURCES = 5;
+    private static final int MAX_SOURCES = 3;
+    private static final int MAX_INPUT_RESULTS = 5;
+    private static final int CACHE_LIMIT = 32;
+    private static final long CACHE_TTL = TimeUnit.MINUTES.toNanos(10);
+    private static final System.Logger LOG = System.getLogger(AiOverviewService.class.getName());
+    private record CacheKey(String query, List<Source> sources) {}
+    private record CacheEntry(Overview overview, long created) {}
+    private final LinkedHashMap<CacheKey, CacheEntry> cache = new LinkedHashMap<>(16, .75f, true);
+
+    private synchronized Overview cached(CacheKey key) {
+        CacheEntry entry = cache.get(key);
+        if (entry == null) return null;
+        if (System.nanoTime() - entry.created() >= CACHE_TTL) {
+            cache.remove(key); return null;
+        }
+        return entry.overview();
+    }
+
+    private synchronized void remember(CacheKey key, Overview overview) {
+        cache.put(key, new CacheEntry(overview, System.nanoTime()));
+        while (cache.size() > CACHE_LIMIT) cache.remove(cache.keySet().iterator().next());
+    }
+
+    private static Overview report(Overview overview, long started, boolean hit) {
+        LOG.log(System.Logger.Level.INFO, "ai_overview status=" + overview.status()
+                + " cacheHit=" + hit + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        return overview;
+    }
     private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(
-            2, 2, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4), task -> {
+            1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4), task -> {
                 Thread t = new Thread(task, "moogle-ai");
                 t.setDaemon(true);
                 return t;
@@ -23,11 +50,15 @@ public final class AiOverviewService {
     }
 
     public Overview summarize(String query, List<SearchInput> rankedResults) {
+        long started = System.nanoTime();
         if (!settings.enabled()) return Overview.empty(Status.DISABLED);
         String cleanQuery = clean(query, 200);
         List<Source> sources = selectSources(rankedResults);
         if (cleanQuery.isBlank() || sources.isEmpty()) return Overview.empty(Status.INSUFFICIENT_DATA);
-        long deadline = System.nanoTime() + settings.timeout().toNanos();
+        CacheKey key = new CacheKey(cleanQuery, sources);
+        Overview hit = cached(key);
+        if (hit != null) return report(hit, started, true);
+        long deadline = started + settings.timeout().toNanos();
         Future<Map<?, ?>> future;
         try {
             future = WORKERS.submit(() -> {
@@ -35,22 +66,24 @@ public final class AiOverviewService {
                 return provider.generate(cleanQuery, sources);
             });
         } catch (RejectedExecutionException e) {
-            return Overview.empty(Status.BUSY);
+            return report(Overview.empty(Status.BUSY), started, false);
         }
         try {
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) return Overview.empty(Status.TIMEOUT);
+            if (remaining <= 0) return report(Overview.empty(Status.TIMEOUT), started, false);
             Map<?, ?> raw = future.get(remaining, TimeUnit.NANOSECONDS);
-            if (System.nanoTime() - deadline >= 0) return Overview.empty(Status.TIMEOUT);
-            return validate(raw, sources);
+            if (System.nanoTime() - deadline >= 0) return report(Overview.empty(Status.TIMEOUT), started, false);
+            Overview overview = validate(raw, sources);
+            if (overview.status() == Status.SUCCESS) remember(key, overview);
+            return report(overview, started, false);
         } catch (TimeoutException e) {
-            return Overview.empty(Status.TIMEOUT);
+            return report(Overview.empty(Status.TIMEOUT), started, false);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return Overview.empty(Status.TIMEOUT);
+            return report(Overview.empty(Status.TIMEOUT), started, false);
         } catch (ExecutionException e) {
-            return Overview.empty(e.getCause() instanceof TimeoutException
-                    ? Status.TIMEOUT : Status.UNAVAILABLE);
+            return report(Overview.empty(e.getCause() instanceof TimeoutException
+                    ? Status.TIMEOUT : Status.UNAVAILABLE), started, false);
         } finally {
             future.cancel(true);
             WORKERS.purge();
@@ -60,18 +93,31 @@ public final class AiOverviewService {
     static List<Source> selectSources(List<SearchInput> results) {
         if (results == null) return List.of();
         var sources = new ArrayList<Source>();
+        var lowerPriority = new ArrayList<Source>();
         var seen = new HashSet<String>();
         // Inspect only the first five ranked positions; never re-rank or re-search.
-        for (int i = 0; i < Math.min(MAX_SOURCES, results.size()); i++) {
+        for (int i = 0; i < Math.min(MAX_INPUT_RESULTS, results.size()); i++) {
             SearchInput row = results.get(i);
             if (row == null) continue;
             String url = safeUrl(row.url());
-            String title = clean(row.title(), 200);
-            String description = clean(row.description(), 1000);
+            String title = clean(row.title(), 100);
+            String description = clean(row.description(), 420);
             if (url == null || title.isBlank() || description.isBlank() || !seen.add(url)) continue;
-            sources.add(new Source(sources.size() + 1, title, url, description));
+            // Simple priority heuristic, not a guarantee of factual authority.
+            String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
+            String label = title.toLowerCase(Locale.ROOT);
+            boolean low = host.equals("douyin.com") || host.endsWith(".douyin.com")
+                    || host.equals("tiktok.com") || host.endsWith(".tiktok.com")
+                    || label.matches(".*(第.{0,6}次作業|homework|assignment).*" );
+            (low ? lowerPriority : sources).add(new Source(0, title, url, description));
         }
-        return List.copyOf(sources);
+        sources.addAll(lowerPriority);
+        var selected = new ArrayList<Source>();
+        for (Source source : sources) {
+            if (selected.size() == MAX_SOURCES) break;
+            selected.add(new Source(selected.size() + 1, source.title(), source.url(), source.description()));
+        }
+        return List.copyOf(selected);
     }
 
     private static String safeUrl(String input) {
@@ -95,14 +141,14 @@ public final class AiOverviewService {
 
     static Overview validate(Map<?, ?> raw, List<Source> sources) {
         if (raw == null || !(raw.get("sections") instanceof List<?> sections)
-                || sections.isEmpty() || sections.size() > 4) return Overview.empty(Status.INVALID_RESPONSE);
+                || sections.isEmpty() || sections.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
         var validated = new ArrayList<Section>();
         var used = new LinkedHashSet<Integer>();
         for (Object entry : sections) {
             if (!(entry instanceof Map<?, ?> section)
                     || !(section.get("heading") instanceof String heading)
                     || !(section.get("items") instanceof List<?> items)
-                    || items.isEmpty() || items.size() > 4) return Overview.empty(Status.INVALID_RESPONSE);
+                    || items.isEmpty() || items.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
             heading = clean(heading, 100);
             if (heading.isBlank()) return Overview.empty(Status.INVALID_RESPONSE);
             var cleanItems = new ArrayList<Item>();
@@ -121,6 +167,7 @@ public final class AiOverviewService {
                             || value > sources.size()) return Overview.empty(Status.INVALID_RESPONSE);
                     citations.add((int) value);
                 }
+                if (citations.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
                 used.addAll(citations);
                 cleanItems.add(new Item(content, List.copyOf(citations)));
             }

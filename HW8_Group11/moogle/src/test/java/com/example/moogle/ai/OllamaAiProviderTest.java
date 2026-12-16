@@ -16,7 +16,7 @@ class OllamaAiProviderTest {
         var server = MockRestServiceServer.bindTo(client).build();
         server.expect(requestTo("http://127.0.0.1:11434/api/chat"))
                 .andExpect(method(org.springframework.http.HttpMethod.POST))
-                .andExpect(content().json("{\"model\":\"test\",\"stream\":false,\"format\":\"json\"}"))
+                .andExpect(content().json("{\"model\":\"test\",\"stream\":false,\"format\":{\"type\":\"object\"},\"keep_alive\":\"20m\",\"options\":{\"num_predict\":420,\"num_ctx\":4096}}"))
                 .andRespond(withSuccess("{\"message\":{\"content\":\"{\\\"sections\\\":[]}\"}}", MediaType.APPLICATION_JSON));
         var provider = new OllamaAiProvider("test", client);
         assertEquals(List.of(), provider.generate("music", List.of(new Source(1,"title","https://example.com","description"))).get("sections"));

@@ -18,25 +18,33 @@
     p.append(element('h2', 'moogle-ai-title', '✦ AI Overview · 智慧摘要'));
     anchor.before(p); return p;
   }
+  function appendText(parent, text) {
+    const parts = String(text).split(/(\*\*[^*]+\*\*)/g);
+    for (const part of parts) {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) parent.append(element('strong', '', part.slice(2,-2)));
+      else parent.append(document.createTextNode(part));
+    }
+  }
   function render(p, data) {
     const sources = new Map((data.sources || []).map(s => [s.id, s]));
     if (!Array.isArray(data.sections) || !data.sections.length) throw Error('invalid');
     const content = element('div', 'moogle-ai-content');
-    const sections = data.sections.map(section => {
+    const sections = data.sections.map((section, sectionIndex) => {
       const block = element('section', 'moogle-ai-section');
       block.append(element('h3', '', section.heading));
       const list = element('ul');
       for (const item of section.items) {
-        const li = element('li', '', item.text);
+        const li = element(sectionIndex === 0 ? 'p' : 'li', '');
+        appendText(li, item.text);
         for (const id of item.sourceIds) {
           const s = sources.get(id), url = safeLink(s?.url); if (!url) continue;
           const link = element('a', 'moogle-ai-cite', '[' + id + ']');
           link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
           link.title = s.title; link.setAttribute('aria-label', '來源 ' + id + ': ' + s.title); li.append(' ', link);
         }
-        list.append(li);
+        (sectionIndex === 0 ? block : list).append(li);
       }
-      block.append(list); return block;
+      if (sectionIndex !== 0) block.append(list); return block;
     });
     content.append(sections[0]);
     const more = element('div'); more.id = 'moogle-ai-more'; more.hidden = true;
@@ -50,7 +58,8 @@
     const links = element('div', 'moogle-ai-sources');
     for (const s of sources.values()) {
       const url = safeLink(s.url); if (!url) continue;
-      const a = element('a', '', '[' + s.id + '] ' + s.title); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; links.append(a);
+      const a = element('a', 'moogle-ai-source'); a.href = url.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = s.title;
+      a.append(element('span','moogle-ai-domain','[' + s.id + '] ' + url.hostname), element('span','moogle-ai-source-title',s.title)); links.append(a);
     }
     p.append(links, element('p', 'moogle-ai-note', 'AI 根據搜尋摘要整理，可能有誤，請查閱原始來源。'));
   }
@@ -67,9 +76,12 @@
       const response = await fetch('/api/ai/overview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:query.slice(0,400), results:rows}), signal:controller.signal});
       if (!response.ok) throw Error('unavailable'); const data = await response.json();
       if (token !== generation) return; loading.remove();
-      if (data.status !== 'SUCCESS') { p.remove(); return; }
+      if (data.status !== 'SUCCESS') {
+        const message = {TIMEOUT:'智慧摘要生成逾時，請稍後重試。', BUSY:'AI 正在處理其他查詢，請稍後重試。', INSUFFICIENT_DATA:'目前沒有足夠的搜尋摘要素材。', INVALID_RESPONSE:'AI 未能產生有效摘要，請參考一般搜尋結果。'};
+        p.append(element('p','moogle-ai-note', message[data.status] || '智慧摘要暫時無法使用，請參考一般搜尋結果。')); return;
+      }
       render(p, data);
-    } catch { if (token === generation && p) p.remove(); }
+    } catch { if (token === generation && p) { p.querySelector('.moogle-ai-loading')?.remove(); p.append(element('p','moogle-ai-note','智慧摘要暫時無法使用，請參考一般搜尋結果。')); } }
     finally { clearTimeout(timer); if (token === generation) active = null; }
   }
   window.MoogleAI = {reset, start};
