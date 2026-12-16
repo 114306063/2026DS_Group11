@@ -176,6 +176,60 @@ class RankingV12IntegrationTest {
         });
     }
 
+    @Test
+    void keepsAValidZeroWebScoreWhenAllSelectedChildrenFail() {
+        var candidate = candidate("zero", 1);
+        var ranked = RankingV12.rank(List.of(candidate), batch(new CrawlResult(root(candidate), true)),
+                root -> siteScore(0), item -> {
+                    throw new AssertionError("A valid zero with partial crawl must not use summary");
+                });
+        assertThat(ranked).singleElement().satisfies(result -> {
+            assertThat(result.rankSource()).isEqualTo(WEB);
+            assertThat(result.rankScore()).isZero();
+            assertThat(result.candidate().partial()).isTrue();
+            assertThat(result.candidate().subPages()).isEmpty();
+        });
+    }
+
+    @Test
+    void keepsOnlyWebForADuplicateUrlEvenWhenItsSummaryWouldRankHigher() {
+        var web = candidate("duplicate", 2);
+        var duplicate = new SearchCandidate("backup", web.url(), "Another summary", 1);
+        var other = candidate("other", 3);
+        var candidates = List.of(duplicate, web, other);
+        var crawls = List.of(missingRoot(), crawled(web), missingRoot());
+        var expected = RankingV12.rank(candidates, new CrawlBatch(crawls, false, false),
+                root -> siteScore(10), item -> summaryScore(item.equals(duplicate) ? 80 : 40));
+
+        assertThat(expected).extracting(RankingV12.Result::rankSource).containsExactly(SUMMARY, WEB);
+        assertThat(expected).extracting(result -> result.candidate().url()).containsExactly(other.url(), web.url());
+        assertThat(RankingV12.rank(List.of(other, web, duplicate),
+                batch(crawls.get(2), crawls.get(1), crawls.get(0)),
+                root -> siteScore(10), item -> summaryScore(item.equals(duplicate) ? 80 : 40)))
+                .containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    void fallsBackFromInvalidFormalScoresAndRejectsInvalidSummaryScores() {
+        var invalidSite = candidate("invalid-site", 1);
+        var invalidChild = candidate("invalid-child", 2);
+        var invalidSummary = candidate("invalid-summary", 3);
+        var ranked = RankingV12.rank(List.of(invalidSite, invalidChild, invalidSummary),
+                batch(crawled(invalidSite), crawled(invalidChild), missingRoot()),
+                root -> root.page().title().equals("invalid-site")
+                        ? new RankedSiteScore(new SiteScore(8, Double.POSITIVE_INFINITY, List.of()), 30, true)
+                        : new RankedSiteScore(new SiteScore(8, 10, List.of(
+                                new SubPageScore("child", "https://example.com/child", 1, Double.NaN))), 30, true),
+                item -> summaryScore(item.equals(invalidSummary) ? Double.NEGATIVE_INFINITY : 40));
+
+        assertThat(ranked).extracting(RankingV12.Result::rankSource).containsExactly(SUMMARY, SUMMARY, ORIGINAL);
+        assertThat(ranked).extracting(RankingV12.Result::rankScore).containsExactly(30.0, 30.0, null);
+        assertThat(ranked).allSatisfy(result -> {
+            assertThat(result.candidate().siteScore()).isNull();
+            assertThat(result.candidate().subPages()).isEmpty();
+        });
+    }
+
     private static CrawlBatch batch(CrawlResult... results) {
         return new CrawlBatch(List.of(results), false, false);
     }

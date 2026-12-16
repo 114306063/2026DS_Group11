@@ -71,6 +71,20 @@ class RankedSearchCoordinatorTest {
     }
 
     @Test
+    void doesNotShareInFlightWorkAcrossScoringVersions() {
+        var oldWork = new CompletableFuture<RankedSearchCoordinator.Outcome>();
+        var newWork = new CompletableFuture<RankedSearchCoordinator.Outcome>();
+        var first = coordinator.submit(plan("Queen"), "1.2", "score-a", deadline -> oldWork);
+        var second = coordinator.submit(plan("Queen"), "1.2", "score-b", deadline -> newWork);
+
+        newWork.complete(new RankedSearchCoordinator.Outcome(List.of(), SUCCESS));
+        assertThat(second.response().toCompletableFuture().join()).isEmpty();
+        assertThat(first.response().toCompletableFuture()).isNotDone();
+        oldWork.complete(new RankedSearchCoordinator.Outcome(RESULTS, SUCCESS));
+        assertThat(first.response().toCompletableFuture().join()).containsExactlyElementsOf(RESULTS);
+    }
+
+    @Test
     void cachesAnEmptySuccessAndRecordsTheCacheHitAsItsOwnHttpRequest() {
         var first = coordinator.submit(plan("Queen"), "1.2", "score-a",
                 deadline -> CompletableFuture.completedFuture(new RankedSearchCoordinator.Outcome(List.of(), SUCCESS)));

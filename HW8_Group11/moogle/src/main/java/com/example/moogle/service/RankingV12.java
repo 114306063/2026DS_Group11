@@ -12,6 +12,7 @@ import com.example.moogle.model.WebPage;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -56,8 +57,21 @@ final class RankingV12 {
         for (int i = 0; i < candidates.size(); i++) {
             results.add(rankCandidate(candidates.get(i), crawls.get(i), scoreSite, scoreSummary));
         }
-        return sort(results);
+        // Upstream normally sends unique URLs. Prefer valid formal data if one URL arrives twice.
+        var unique = new HashMap<String, Result>();
+        for (var result : results) {
+            unique.merge(result.candidate().url(), result, RankingV12::preferForSameUrl);
+        }
+        return sort(List.copyOf(unique.values()));
     }
+
+    private static Result preferForSameUrl(Result first, Result second) {
+        if ((first.rankSource() == Source.WEB) != (second.rankSource() == Source.WEB)) {
+            return first.rankSource() == Source.WEB ? first : second;
+        }
+        return ORDER.compare(first, second) <= 0 ? first : second;
+    }
+
 
     private static Result rankCandidate(SearchCandidate candidate, CrawlResult crawl,
                                         Function<WebNode, RankedSiteScore> scoreSite,
@@ -85,6 +99,9 @@ final class RankingV12 {
 
     static Result web(SearchCandidate candidate, RankedSiteScore score, boolean partial, List<String> tags) {
         var formal = score.formalScore();
+        finiteScore(formal.rootPageScore());
+        finiteScore(formal.siteScore());
+        formal.subPages().forEach(page -> finiteScore(page.pageScore()));
         var result = new SearchResult(candidate.title(), candidate.url(), candidate.description(),
                 candidate.originalRank(), formal.rootPageScore(), formal.siteScore(), partial, true, tags,
                 formal.subPages());
