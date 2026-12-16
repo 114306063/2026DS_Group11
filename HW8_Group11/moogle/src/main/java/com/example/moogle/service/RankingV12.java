@@ -19,7 +19,7 @@ import java.util.function.Function;
 
 final class RankingV12 {
 
-    private static final double SUMMARY_DISCOUNT = 0.75;
+    static final double SUMMARY_DISCOUNT = 0.75;
 
     private static final Comparator<Result> ORDER = Comparator
             .comparing(RankingV12::comparableScore, Comparator.nullsLast(Comparator.reverseOrder()))

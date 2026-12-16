@@ -4,17 +4,14 @@ Moogle 是 2026DS Group 11 的資料結構專案，提供搜尋歌手、歌曲�
 
 ## 目前功能
 
-- 搜尋頁包含搜尋框、熱門字詞與結果清單。
-- 現有 `GET /api/search?q=...` 在 Tavily 啟用且有金鑰時查詢外部服務，回傳標題與網址。停用或缺少金鑰時回傳空結果。
-- 共用 Java record、各模組方法骨架與靜態關鍵字 CSV 已建立。
-
-## 尚待實作
-
-候選結果去重、安全爬取與網站樹、CSV 載入與查詢核心詞、單頁與網站評分、排名整合及 `/api/search/ranked` 和新版結果介面，依共同介面契約分階段實作。
+- 首頁 `/` 使用舊搜尋，呼叫 `GET /api/search?q=...`。可用 `/?ranked=1` 試用 v1.1 排名搜尋。
+- `/?ranked=1&version=1.2` 使用新版排名。v1.2 整合查詢擴展、安全爬取、網站評分、摘要備援、網域標籤及相關搜尋。
+- `GET /api/search/ranked?q=...&version=1.2` 回傳依共同尺度排序的結果。未帶版本的 ranked API 使用 v1.1。兩者皆可用於回歸比較。
+- 真人搜尋的驗收結果、限制與首頁切換條件見 [v1.2 驗收報告](docs/V12_ACCEPTANCE.md)。
 
 ## 系統架構
 
-現行流程由瀏覽器呼叫 Spring Boot 的 `SearchController`，再經 `TavilySearchService` 查詢 Tavily。規劃中的 `Ranker` 將整合搜尋候選、關鍵字、網站樹、單頁分數與網站分數，再由 ranked API 將排序後的結果交給前端。
+瀏覽器經 Spring Boot 的 SearchController 呼叫搜尋 API。Ranker 整合 Tavily 候選、查詢關鍵字、網站樹、正式及備援評分，將排序結果交給首頁。完整模組責任見 [架構](docs/ARCHITECTURE.md)。
 
 | 組員 | 既定分工 | 主要檔案 |
 |---|---|---|
