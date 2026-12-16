@@ -1,7 +1,10 @@
 package com.example.moogle.service;
 
+import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
+import com.example.moogle.model.PageRelevance;
+import com.example.moogle.model.QueryPlan;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
 import com.example.moogle.model.SiteScore;
@@ -12,6 +15,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,6 +34,46 @@ class RankerTest {
     private final TagService tagService = mock(TagService.class);
     private final SiteRanker siteRanker = mock(SiteRanker.class);
     private final Ranker ranker = new Ranker(search, keywords, crawler, siteRanker, tagService);
+
+    @Test
+    void ranksV12WithExpandedQueryAndPreservesTheCrawlBatchForCachePolicy() {
+        var plan = new QueryPlan("Queen", "Queen music band");
+        long deadline = 123L;
+        var candidate = candidate("queen", 1);
+        var candidates = List.of(candidate);
+        var batch = new CrawlBatch(List.of(new CrawlResult(null, true)), true, true);
+        when(search.searchCandidates(plan.searchQuery(), deadline)).thenReturn(candidates);
+        when(crawler.crawlCandidates(candidates, deadline)).thenReturn(batch);
+        when(tagService.getRankedTags(candidate.url(), false, true, List.of())).thenReturn(List.of("Music"));
+
+        var result = ranker.rankV12(plan, deadline, page -> {
+            throw new AssertionError("Missing root should not be scored");
+        }, item -> Optional.of(new PageRelevance(null, 0.5, 0, 40, true, true)));
+
+        assertThat(result.crawlBatch()).isSameAs(batch);
+        assertThat(result.results()).singleElement().satisfies(row -> {
+            assertThat(row.rankSource()).isEqualTo("SUMMARY");
+            assertThat(row.rankScore()).isEqualTo(30.0);
+            assertThat(row.candidate().tags()).containsExactly("Music");
+            assertThat(row.candidate().siteScore()).isNull();
+        });
+        verifyNoInteractions(keywords, siteRanker);
+    }
+
+    @Test
+    void skipsV12CrawlingForEmptySearchAndPropagatesUpstreamErrors() {
+        var empty = new QueryPlan("empty", "empty");
+        var failure = new QueryPlan("failure", "failure");
+        when(search.searchCandidates(empty.searchQuery(), 123L)).thenReturn(List.of());
+        when(search.searchCandidates(failure.searchQuery(), 123L)).thenThrow(new IllegalStateException());
+
+        var result = ranker.rankV12(empty, 123L, page -> null, item -> Optional.empty());
+        assertThat(result.results()).isEmpty();
+        assertThat(result.crawlBatch()).isEqualTo(new CrawlBatch(List.of(), false, false));
+        assertThatThrownBy(() -> ranker.rankV12(failure, 123L, page -> null, item -> Optional.empty()))
+                .isInstanceOf(Ranker.UpstreamFailure.class);
+        verifyNoInteractions(crawler, tagService, siteRanker);
+    }
 
     @Test
     void ranksScoredCandidatesBeforeMissingRootsAndFailures() {
