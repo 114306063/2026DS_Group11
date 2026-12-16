@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.function.Function;
 
 /**
@@ -131,6 +132,18 @@ public class SiteRanker {
             WebNode root,
             Function<WebPage, PageRelevance> pageScorer) {
 
+        return inspectRankedTree(root, pageScorer).rankedScore();
+    }
+
+    /**
+     * Internal diagnostic/experimental result from the same single DFS.
+     * No change to the shared DTO, official score, or failure policy.
+     * Input must be a successfully fetched, deduplicated tree from A.
+     */
+    Aggregation inspectRankedTree(
+            WebNode root,
+            Function<WebPage, PageRelevance> pageScorer) {
+
         if (root == null) {
             throw new IllegalArgumentException(
                     "root must not be null");
@@ -161,11 +174,79 @@ public class SiteRanker {
                 rootScore.weightedRelevance()
                         / rootScore.weightSum();
 
-        return new RankedSiteScore(
+        RankedSiteScore rankedScore = new RankedSiteScore(
                 formalScore,
                 relevanceScore,
                 rootScore.keywordMatched()
         );
+
+        return new Aggregation(
+                rankedScore,
+                rootScore.weightedRelevance(),
+                rootScore.weightSum(),
+                rootScore.rootRelevance(),
+                rootScore.descendantWeightedSum(),
+                rootScore.descendantWeightSum(),
+                rootScore.validPageCount(),
+                rootScore.maxDepth()
+        );
+    }
+
+    /**
+     * D-internal stats, not an API DTO. rawWeightedSum is the weighted
+     * sum of v1.2 common-scale relevance, NOT the legacy SiteScore.
+     * All weights here are relative to the actual root (depth zero).
+     */
+    record Aggregation(
+            RankedSiteScore rankedScore,
+            double rawWeightedSum,
+            double validWeightSum,
+            double rootScore,
+            double validDescendantWeightedSum,
+            double validDescendantWeightSum,
+            int validPageCount,
+            int maxDepth) {
+
+        double legacyRawWeightedSum() {
+            return rankedScore.formalScore().siteScore();
+        }
+
+        OptionalInt failedPageCount() {
+            // Missing pages never enter WebNode. A's current DTO carries
+            // no failure count; empty means unknown, not zero failures.
+            return OptionalInt.empty();
+        }
+
+        double normalizedSiteScore() {
+            return rankedScore.relevanceScore();
+        }
+
+        // Experimental D policy: fixed 80% root, 20% weighted descendants.
+        double fixedRootScore() {
+            return blendWithRoot(0.8);
+        }
+
+        // Experimental E policy: protect a configurable minimum root share.
+        double minimumRootScore(double minimumRootWeight) {
+            if (!Double.isFinite(minimumRootWeight)
+                    || minimumRootWeight < 0.0 || minimumRootWeight > 1.0) {
+                throw new IllegalArgumentException("root weight must be in [0, 1]");
+            }
+            double naturalRootWeight = 1.0 / validWeightSum;
+            if (minimumRootWeight <= naturalRootWeight) {
+                return normalizedSiteScore();
+            }
+            return blendWithRoot(minimumRootWeight);
+        }
+
+        private double blendWithRoot(double rootWeight) {
+            if (validDescendantWeightSum == 0.0) {
+                return rootScore;
+            }
+            double descendantAverage =
+                    validDescendantWeightedSum / validDescendantWeightSum;
+            return rootWeight * rootScore + (1.0 - rootWeight) * descendantAverage;
+        }
     }
 
     private RankedNodeScore visitRanked(
@@ -217,6 +298,8 @@ public class SiteRanker {
         double childrenRawSum = 0.0;
         double childrenWeightedSum = 0.0;
         double childrenWeightSum = 0.0;
+        int validPageCount = 1;
+        int maxDepth = depth;
 
         boolean keywordMatched =
                 relevance.keywordMatched();
@@ -238,6 +321,8 @@ public class SiteRanker {
             childrenWeightSum +=
                     childScore.weightSum();
 
+            validPageCount += childScore.validPageCount();
+            maxDepth = Math.max(maxDepth, childScore.maxDepth());
             keywordMatched |=
                     childScore.keywordMatched();
         }
@@ -261,7 +346,12 @@ public class SiteRanker {
                 treeScore,
                 weightedRelevance,
                 weightSum,
-                keywordMatched
+                keywordMatched,
+                normalizedScore,
+                CHILD_DEPTH_FACTOR * childrenWeightedSum,
+                CHILD_DEPTH_FACTOR * childrenWeightSum,
+                validPageCount,
+                maxDepth
         );
     }
 
@@ -270,6 +360,11 @@ public class SiteRanker {
             double treeScore,
             double weightedRelevance,
             double weightSum,
-            boolean keywordMatched) {
+            boolean keywordMatched,
+            double rootRelevance,
+            double descendantWeightedSum,
+            double descendantWeightSum,
+            int validPageCount,
+            int maxDepth) {
     }
 }
