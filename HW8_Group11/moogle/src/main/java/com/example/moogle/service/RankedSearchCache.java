@@ -1,5 +1,6 @@
 package com.example.moogle.service;
 
+import com.example.moogle.SearchSettings;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.RankedSearchResult;
 
@@ -15,15 +16,18 @@ import java.util.regex.Pattern;
 
 final class RankedSearchCache {
 
-    private static final int CAPACITY = 100;
-    private static final long TTL_NANOS = Duration.ofSeconds(600).toNanos();
     private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final LongSupplier nanoTime;
-    private final LinkedHashMap<Key, Entry> entries = new LinkedHashMap<>(CAPACITY, 0.75f, true);
+    private final int capacity;
+    private final long ttlNanos;
+    private final LinkedHashMap<Key, Entry> entries;
 
-    RankedSearchCache(LongSupplier nanoTime) {
+    RankedSearchCache(LongSupplier nanoTime, SearchSettings.Cache settings) {
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+        this.capacity = settings.capacity();
+        this.ttlNanos = Duration.ofSeconds(settings.ttlSeconds()).toNanos();
+        this.entries = new LinkedHashMap<>(capacity, 0.75f, true);
     }
 
     synchronized Optional<List<RankedSearchResult>> get(Key key) {
@@ -48,15 +52,15 @@ final class RankedSearchCache {
         long completedAt = nanoTime.getAsLong();
         entries.values().removeIf(entry -> expired(entry, completedAt));
         entries.put(key, new Entry(List.copyOf(results), completedAt));
-        if (entries.size() > CAPACITY) {
+        if (entries.size() > capacity) {
             var oldest = entries.keySet().iterator();
             oldest.next();
             oldest.remove();
         }
     }
 
-    private static boolean expired(Entry entry, long now) {
-        return now - entry.completedAt() >= TTL_NANOS;
+    private boolean expired(Entry entry, long now) {
+        return now - entry.completedAt() >= ttlNanos;
     }
 
     private static String normalize(String text) {
