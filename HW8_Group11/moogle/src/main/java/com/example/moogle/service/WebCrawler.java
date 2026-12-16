@@ -194,7 +194,7 @@ public class WebCrawler {
         // Phase 1: fetch candidate roots.
         runPhase(work, deadlineNanos, true);
 
-        // Phase 2: expand successful roots only.
+        // Scheduling a finished site can make an unrelated timeout mark it partial.
         List<CandidateWork> expandable =
                 new ArrayList<>();
 
@@ -203,7 +203,11 @@ public class WebCrawler {
             if (item.rootFinished
                     && item.rootPage != null
                     && !item.deadlineExceeded
-                    && !item.capacityRejected) {
+                    && !item.capacityRejected
+                    && item.visit.requests < MAX_REQUESTS
+                    && item.rootPage.links().stream()
+                            .map(CrawlUrls::canonical)
+                            .anyMatch(item.visit::isUnvisitedChild)) {
 
                 expandable.add(item);
 
@@ -748,13 +752,17 @@ public class WebCrawler {
             return expandPage(page, depth, tree -> {});
         }
 
+        boolean isUnvisitedChild(URI child) {
+            return child != null && host.equals(child.getHost()) && !seen.contains(child);
+        }
+
         WebNode expandPage(WebPage page, int depth, Consumer<WebNode> publish) {
             List<WebNode> children = new ArrayList<>();
             publish.accept(new WebNode(page, children));
             int attempts = 0;
             for (String link : page.links()) {
                 URI child = CrawlUrls.canonical(link);
-                if (child == null || !host.equals(child.getHost()) || seen.contains(child)) continue;
+                if (!isUnvisitedChild(child)) continue;
                 if (depth >= MAX_DEPTH) {
                     record(DEPTH_LIMIT, CHILD, depth + 1, null);
                     continue;
