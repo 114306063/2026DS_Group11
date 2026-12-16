@@ -693,4 +693,14 @@ class WebCrawlerTest {
             assertTrue(result.partial());
         }
     }
+
+    @Test void decodedBodyLimitExcludesCurlMetadataButRejectsOneExtraByte() throws IOException {
+        String metadata = "\n200\ntext/html\n\n";
+        String body = "x".repeat(PublicPageFetcher.MAX_BYTES);
+        var reply = PublicPageFetcher.parseReply((body + metadata).getBytes(StandardCharsets.UTF_8));
+        assertEquals(PublicPageFetcher.MAX_BYTES, reply.bytes().length);
+        var failure = assertThrows(CrawlFailure.class, () ->
+                PublicPageFetcher.parseReply((body + "x" + metadata).getBytes(StandardCharsets.UTF_8)));
+        assertEquals(CrawlFailure.Reason.RESPONSE_TOO_LARGE, failure.reason());
+    }
 }
