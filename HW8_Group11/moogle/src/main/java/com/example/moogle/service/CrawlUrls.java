@@ -25,7 +25,18 @@ final class CrawlUrls {
             // Decode unreserved escapes before resolving dot segments so repeated visits use one key.
             String resource = normalizeEscapes(path + query);
             if (resource == null) return null;
-            return URI.create(scheme + "://" + authority + resource).normalize();
+            String origin = scheme + "://" + authority;
+            URI normalized = URI.create(origin + resource).normalize();
+
+            // URI.normalize() retains excess parents, but curl stops at the root.
+            String normalizedPath = normalized.getRawPath();
+            int start = 0;
+            while (normalizedPath.startsWith("/../", start)) start += 3;
+            String remaining = normalizedPath.substring(start);
+            if (remaining.equals("/..")) remaining = "/";
+            else if (start == 0) return normalized;
+            String rawQuery = normalized.getRawQuery();
+            return URI.create(origin + remaining + (rawQuery == null ? "" : "?" + rawQuery));
         } catch (IllegalArgumentException e) {
             return null;
         }
