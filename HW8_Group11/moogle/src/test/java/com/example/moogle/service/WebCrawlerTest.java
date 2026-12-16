@@ -32,6 +32,51 @@ class WebCrawlerTest {
 
     void html(String path, String body) { pages.put(path, reply(200, "text/html", body)); }
 
+    @Test void chineseLinksShareOneChildSlotAcrossEncodings() {
+        html("/", """
+                <a href="/歌">歌</a><a href="/%e6%ad%8c">duplicate</a>
+                <a href="/b">B</a><a href="/c">C</a>
+                """);
+        html("/%E6%AD%8C", "song");
+        html("/b", "B");
+        html("/c", "C");
+
+        var result = crawler.crawl(origin);
+        assertEquals(List.of("/robots.txt", "/", "/%E6%AD%8C", "/b", "/c"), requests);
+        assertEquals(3, result.root().children().size());
+        assertFalse(result.partial());
+        assertEquals(CrawlUrls.canonical(origin + "/?q=歌").toASCIIString(),
+                CrawlUrls.canonical(origin + "/?q=%e6%ad%8c").toASCIIString());
+    }
+
+    @Test void robotsMatchesChinesePathsAndSpecificExceptionsInEitherEncoding() {
+        var rules = CrawlRobots.parse("User-agent: *\nDisallow: /歌/\nAllow: /%e6%ad%8c/public$");
+        assertFalse(rules.allows(URI.create(origin + "/%E6%AD%8C/private")));
+        assertTrue(rules.allows(URI.create(origin + "/歌/public")));
+        assertFalse(rules.allows(URI.create(origin + "/歌/public?q=1")));
+        assertTrue(rules.allows(URI.create(origin + "/other?q=hello%20world")));
+        var encoded = CrawlRobots.parse("User-agent: *\nDisallow: /%e6%ad%8c");
+        assertFalse(encoded.allows(URI.create(origin + "/歌")));
+        assertTrue(encoded.allows(URI.create(origin + "/other")));
+    }
+
+    @Test void robotsDecodesUnreservedBytesButPreservesEncodedDelimiters() {
+        var rules = CrawlRobots.parse("User-agent: *\nDisallow: /admin/\nDisallow: /a%2Fb$\nDisallow: /x%2A$");
+        assertFalse(rules.allows(URI.create(origin + "/%61dmin/page")));
+        assertFalse(rules.allows(URI.create(origin + "/a%2fb")));
+        assertTrue(rules.allows(URI.create(origin + "/a/b")));
+        assertFalse(rules.allows(URI.create(origin + "/x%2a")));
+        assertTrue(rules.allows(URI.create(origin + "/xyz")));
+        assertTrue(rules.allows(URI.create(origin + "/%E6%AD%8C")));
+    }
+
+    @Test void malformedEscapesCannotGrantAccess() {
+        assertFalse(CrawlRobots.parse("User-agent: *\nDisallow: /bad%ZZ")
+                .allows(URI.create(origin + "/song")));
+        assertFalse(CrawlRobots.parse("User-agent: *\nDisallow: /\nAllow: /song%")
+                .allows(URI.create(origin + "/song")));
+    }
+
     @Test void treePreservesOrderAndPartialDataAndResetsPerCandidate() throws IOException {
         pages.put("/robots.txt", reply(200, "text/plain", fixture("robots.txt")));
         html("/", fixture("root.html"));
