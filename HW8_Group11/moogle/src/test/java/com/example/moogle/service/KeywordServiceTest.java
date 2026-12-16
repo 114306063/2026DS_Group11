@@ -116,6 +116,412 @@ class KeywordServiceTest {
                         .distinct()
                         .count());
     }
+        // ===== Moogle v1.2: Query Expansion =====
+
+    @Test
+    void expandsKnownAmbiguousQueries() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals("Queen music band",
+                subject.planQuery("Queen").searchQuery());
+
+        assertEquals("Lemon song music",
+                subject.planQuery("Lemon").searchQuery());
+
+        assertEquals("五月天 樂團 歌曲",
+                subject.planQuery("五月天").searchQuery());
+
+        assertEquals("Oasis music band",
+                subject.planQuery("Oasis").searchQuery());
+    }
+
+    @Test
+    void preservesOriginalQueryAndSpelling() {
+        KeywordService subject = new KeywordService();
+
+        var plan = subject.planQuery("ＱＵＥＥＮ");
+
+        assertEquals("ＱＵＥＥＮ", plan.originalQuery());
+        assertEquals("ＱＵＥＥＮ music band",
+                plan.searchQuery());
+    }
+
+    @Test
+    void doesNotRepeatExistingMusicIntent() {
+        KeywordService subject = new KeywordService();
+
+        for (String query : List.of(
+                "Queen music band",
+                "Queen songs",
+                "五月天 歌詞",
+                "五月天歌曲",
+                "Taylor Swift lyrics",
+                "Lemon song music")) {
+
+            assertEquals(query,
+                    subject.planQuery(query).searchQuery());
+        }
+    }
+
+    @Test
+    void leavesUnknownQueriesUnchanged() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals("Unknown Artist",
+                subject.planQuery("Unknown Artist")
+                        .searchQuery());
+
+        assertEquals("bandwidth",
+                subject.planQuery("bandwidth")
+                        .searchQuery());
+    }
+
+    @Test
+    void respectsExpandedQueryLengthLimit() {
+        KeywordService subject = new KeywordService();
+
+        String query = "The" + " ".repeat(190) + "Beatles";
+
+        assertEquals(query,
+                subject.planQuery(query).searchQuery());
+    }
+
+    @Test
+    void queryPlanningDoesNotReadCsv() {
+        KeywordService subject = new KeywordService(() -> {
+            throw new AssertionError(
+                    "Query planning must not perform I/O");
+        });
+
+        assertEquals("Queen music band",
+                subject.planQuery("Queen").searchQuery());
+    }
+
+    // ===== Moogle v1.2: Ranking Keywords =====
+
+    @Test
+    void separatesPhrasesTokensAndMusicTerms() {
+        KeywordService subject = new KeywordService();
+
+        var result =
+                subject.getRankingKeywords("Taylor Swift");
+
+        assertEquals(List.of("taylor swift"),
+                result.queryPhrases());
+
+        assertEquals(List.of("taylor", "swift"),
+                result.queryTokens());
+
+        assertTrue(result.musicTerms().contains(
+                new Keyword("lyrics", "music_specific", 4)));
+
+        assertTrue(result.musicTerms().contains(
+                new Keyword("dictionary",
+                        "non_music_specific", -4)));
+    }
+
+    @Test
+    void filtersNaturalLanguageStopWords() {
+        KeywordService subject = new KeywordService();
+
+        var result = subject.getRankingKeywords(
+                "What is the best song by Taylor Swift");
+
+        assertEquals(
+                List.of("what is the best song by taylor swift"),
+                result.queryPhrases());
+
+        assertEquals(
+                List.of("song", "taylor", "swift"),
+                result.queryTokens());
+    }
+
+    @Test
+    void preservesCompleteArtistNames() {
+        KeywordService subject = new KeywordService();
+
+        var beatles =
+                subject.getRankingKeywords("The Beatles");
+
+        assertEquals(List.of("the beatles"),
+                beatles.queryPhrases());
+
+        assertEquals(List.of("beatles"),
+                beatles.queryTokens());
+
+        var monsters = subject.getRankingKeywords(
+                "Of Monsters and Men");
+
+        assertEquals(List.of("of monsters and men"),
+                monsters.queryPhrases());
+
+        assertEquals(List.of("monsters", "men"),
+                monsters.queryTokens());
+    }
+
+    @Test
+    void preservesAllStopWordQueries() {
+        KeywordService subject = new KeywordService();
+
+        var result = subject.getRankingKeywords("The Of");
+
+        assertTrue(result.queryPhrases().isEmpty());
+
+        assertEquals(List.of("the of"),
+                result.queryTokens());
+    }
+
+    @Test
+    void normalizesAndDeduplicatesTokensInOrder() {
+        KeywordService subject = new KeywordService();
+
+        var result = subject.getRankingKeywords(
+                "Ｔａｙｌｏｒ\u3000Swift\tTAYLOR");
+
+        assertEquals(List.of("taylor swift taylor"),
+                result.queryPhrases());
+
+        assertEquals(List.of("taylor", "swift"),
+                result.queryTokens());
+    }
+
+    @Test
+    void excludesDuplicateQueryTermsFromMusicTerms() {
+        KeywordService subject = new KeywordService();
+
+        var result =
+                subject.getRankingKeywords("Taylor Swift lyrics");
+
+        assertTrue(result.queryTokens().contains("lyrics"));
+
+        assertTrue(result.musicTerms().stream()
+                .noneMatch(k -> k.keyword().equals("lyrics")));
+
+        assertTrue(result.musicTerms().contains(
+                new Keyword("歌詞", "music_specific", 4)));
+
+        assertTrue(result.musicTerms().contains(
+                new Keyword("dictionary",
+                        "non_music_specific", -4)));
+    }
+
+    @Test
+    void expansionTermsDoNotBecomeRankingTokens() {
+        KeywordService subject = new KeywordService();
+
+        var plan = subject.planQuery("Queen");
+
+        var result = subject.getRankingKeywords(
+                plan.originalQuery());
+
+        assertEquals("Queen music band", plan.searchQuery());
+
+        assertEquals(List.of("queen"), result.queryTokens());
+
+        assertTrue(result.queryPhrases().isEmpty());
+    }
+
+    // ===== Moogle v1.2: Unicode and Special Names =====
+
+    @Test
+    void preservesUnsegmentedMultilingualNames() {
+        KeywordService subject = new KeywordService();
+
+        for (String name : List.of(
+                "五月天",
+                "周杰倫",
+                "宇多田ヒカル",
+                "米津玄師",
+                "방탄소년단")) {
+
+            var result = subject.getRankingKeywords(name);
+
+            assertEquals(List.of(name),
+                    result.queryTokens());
+
+            assertTrue(result.queryPhrases().isEmpty());
+        }
+    }
+
+    @Test
+    void preservesSpecialCharactersInArtistNames() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals(List.of("ac/dc"),
+                subject.getRankingKeywords("AC/DC")
+                        .queryTokens());
+
+        assertEquals(List.of("p!nk"),
+                subject.getRankingKeywords("P!nk")
+                        .queryTokens());
+
+        assertEquals(List.of("!!!"),
+                subject.getRankingKeywords("!!!")
+                        .queryTokens());
+
+        assertEquals(List.of("will.i.am"),
+                subject.getRankingKeywords("will.i.am")
+                        .queryTokens());
+    }
+
+    @Test
+    void rejectsBlankQueriesInNewMethods() {
+        KeywordService subject = new KeywordService();
+
+        assertThrows(IllegalArgumentException.class,
+                () -> subject.planQuery("   "));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> subject.planQuery(null));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> subject.getRankingKeywords("   "));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> subject.getRankingKeywords(null));
+    }
+        // ===== Moogle v1.2: Artist Alias Expansion =====
+
+    @Test
+    void expandsTraditionalAndSimplifiedArtistNames() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals("周杰倫 Jay Chou 音樂",
+                subject.planQuery("周杰倫")
+                        .searchQuery());
+
+        assertEquals("周杰伦 周杰倫 Jay Chou 音樂",
+                subject.planQuery("周杰伦")
+                        .searchQuery());
+
+        assertEquals("林俊杰 林俊傑 JJ Lin 音樂",
+                subject.planQuery("林俊杰")
+                        .searchQuery());
+
+        assertEquals("邓紫棋 鄧紫棋 G.E.M. 音樂",
+                subject.planQuery("邓紫棋")
+                        .searchQuery());
+    }
+
+    @Test
+    void expandsEnglishArtistAliases() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals("Jay Chou 周杰倫 music",
+                subject.planQuery("Jay Chou")
+                        .searchQuery());
+
+        assertEquals("SNSD Girls' Generation music",
+                subject.planQuery("SNSD")
+                        .searchQuery());
+
+        assertEquals("BTS 防彈少年團 music",
+                subject.planQuery("BTS")
+                        .searchQuery());
+    }
+
+    @Test
+    void expandsJapaneseAndKoreanArtistAliases() {
+        KeywordService subject = new KeywordService();
+
+        assertEquals("宇多田ヒカル Hikaru Utada music",
+                subject.planQuery("宇多田ヒカル")
+                        .searchQuery());
+
+        assertEquals("방탄소년단 BTS music",
+                subject.planQuery("방탄소년단")
+                        .searchQuery());
+
+        assertEquals("소녀시대 SNSD music",
+                subject.planQuery("소녀시대")
+                        .searchQuery());
+
+        assertEquals("블랙핑크 BLACKPINK music",
+                subject.planQuery("블랙핑크")
+                        .searchQuery());
+    }
+
+    @Test
+    void normalizesAliasLookupWithoutChangingOriginal() {
+        KeywordService subject = new KeywordService();
+
+        var plan = subject.planQuery("ＢＴＳ");
+
+        assertEquals("ＢＴＳ", plan.originalQuery());
+
+        assertEquals("ＢＴＳ 防彈少年團 music",
+                plan.searchQuery());
+
+        assertEquals("jay chou 周杰倫 music",
+                subject.planQuery("jay chou")
+                        .searchQuery());
+    }
+
+    @Test
+    void preservesExplicitMusicIntentForAliases() {
+        KeywordService subject = new KeywordService();
+
+        for (String query : List.of(
+                "周杰倫 歌詞",
+                "周杰伦 歌曲",
+                "BTS songs",
+                "SNSD music",
+                "방탄소년단 노래",
+                "宇多田ヒカル 音楽")) {
+
+            assertEquals(query,
+                    subject.planQuery(query).searchQuery());
+        }
+    }
+
+    @Test
+    void aliasExpansionIsNotRepeated() {
+        KeywordService subject = new KeywordService();
+
+        var first = subject.planQuery("SNSD");
+
+        var second = subject.planQuery(
+                first.searchQuery());
+
+        assertEquals(first.searchQuery(),
+                second.searchQuery());
+    }
+
+    @Test
+    void aliasExpansionDoesNotChangeRankingInput() {
+        KeywordService subject = new KeywordService();
+
+        var plan = subject.planQuery("周杰伦");
+
+        var result = subject.getRankingKeywords(
+                plan.originalQuery());
+
+        assertEquals("周杰伦",
+                plan.originalQuery());
+
+        assertEquals(List.of("周杰伦"),
+                result.queryTokens());
+
+        assertTrue(result.queryPhrases().isEmpty());
+
+        assertFalse(result.queryTokens()
+                .contains("周杰倫"));
+
+        assertFalse(result.queryTokens()
+                .contains("jay chou"));
+    }
+
+    @Test
+    void aliasExpansionDoesNotReadCsv() {
+        KeywordService subject = new KeywordService(() -> {
+            throw new AssertionError(
+                    "Alias expansion must not perform I/O");
+        });
+
+        assertEquals("BTS 防彈少年團 music",
+                subject.planQuery("BTS")
+                        .searchQuery());
+    }
     private Set<String> coreTerms(List<Keyword> keywords) {
         return keywords.stream().filter(k -> k.category().equals("core"))
                 .map(Keyword::keyword).collect(Collectors.toSet());
