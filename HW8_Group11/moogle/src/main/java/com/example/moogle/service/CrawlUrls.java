@@ -10,6 +10,7 @@ final class CrawlUrls {
         if (raw == null) return null;
         try {
             URI uri = URI.create(raw);
+            if (!uri.isAbsolute()) return null;
             String host = uri.getHost();
             if (host == null || uri.getRawUserInfo() != null || uri.getPort() > 65535) return null;
             String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
