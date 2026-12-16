@@ -339,4 +339,479 @@ class WebCrawlerBatchTest {
                 result.root().children().isEmpty()
         );
     }
+    @Test
+    void deadlineKeepsPreviouslyFetchedDescendants()
+            throws Exception {
+
+        var slowChildEntered = new CountDownLatch(1);
+        var releaseSlowChild = new CountDownLatch(1);
+
+        var crawler = new WebCrawler((uri, limit) -> {
+
+            return switch (uri.getPath()) {
+
+                case "/robots.txt" ->
+                        reply(404, "text/plain", "");
+
+                case "/" ->
+                        reply(200, "text/html",
+                                "<a href='/a'>A</a>"
+                                + "<a href='/b'>B</a>");
+
+                case "/a" ->
+                        reply(200, "text/html",
+                                "<a href='/a1'>A1</a>");
+
+                case "/a1" ->
+                        reply(200, "text/html", "Music A1");
+
+                case "/b" -> {
+
+                    slowChildEntered.countDown();
+
+                    try {
+                        releaseSlowChild.await(
+                                5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+
+                        Thread.currentThread().interrupt();
+
+                        throw new java.io.IOException(e);
+                    }
+
+                    yield reply(
+                            200, "text/html", "Music B"
+                    );
+                }
+
+                default ->
+                        reply(404, "text/plain", "");
+            };
+
+        }, System::nanoTime);
+
+        ExecutorService caller =
+                Executors.newSingleThreadExecutor();
+
+        try {
+
+            long limit = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(3);
+
+            var future = caller.submit(
+                    () -> crawler.crawlCandidates(
+                            candidates(1), limit
+                    )
+            );
+
+            assertTrue(slowChildEntered.await(
+                    2, TimeUnit.SECONDS));
+
+            var batch = future.get(
+                    5, TimeUnit.SECONDS);
+
+            var result = batch.results().get(0);
+
+            assertTrue(batch.deadlineExceeded());
+            assertTrue(result.partial());
+            assertNotNull(result.root());
+
+            assertEquals(
+                    1, result.root().children().size()
+            );
+
+            var a = result.root().children().get(0);
+
+            assertTrue(a.page().url().endsWith("/a"));
+
+            assertEquals(1, a.children().size());
+
+            assertTrue(
+                    a.children().get(0)
+                            .page().url().endsWith("/a1")
+            );
+
+        } finally {
+
+            releaseSlowChild.countDown();
+            caller.shutdownNow();
+        }
+    }
+
+    @Test
+    void selectedChildExhaustingRedirectBudgetIsPartial() {
+
+        var requests = new AtomicInteger();
+
+        var crawler = new WebCrawler((uri, limit) -> {
+
+            requests.incrementAndGet();
+
+            String path = uri.getPath();
+
+            if (path.equals("/robots.txt")) {
+
+                return reply(404, "text/plain", "");
+            }
+
+            if (path.equals("/")) {
+
+                return reply(
+                        200, "text/html",
+                        "<a href='/redirect1'>Child</a>"
+                );
+            }
+
+            if (path.startsWith("/redirect")) {
+
+                int number = Integer.parseInt(
+                        path.substring("/redirect".length())
+                );
+
+                return new WebCrawler.Reply(
+                        302,
+                        "",
+                        "/redirect" + (number + 1),
+                        new byte[0]
+                );
+            }
+
+            return reply(404, "text/plain", "");
+
+        }, System::nanoTime);
+
+        var batch = crawler.crawlCandidates(
+                candidates(1), deadline());
+
+        var result = batch.results().get(0);
+
+        assertNotNull(result.root());
+        assertTrue(result.partial());
+
+        assertEquals(10, requests.get());
+
+        assertTrue(
+                result.root().children().isEmpty()
+        );
+
+        assertFalse(batch.capacityRejected());
+        assertFalse(batch.deadlineExceeded());
+    }
+        @Test
+    void globalPoolEnforcesEightWorkersAndThirtyTwoQueuedTasks()
+            throws Exception {
+
+        var entered = new CountDownLatch(8);
+        var release = new CountDownLatch(1);
+
+        var active = new AtomicInteger();
+        var maximum = new AtomicInteger();
+
+        var crawler = new WebCrawler((uri, limit) -> {
+
+            int current = active.incrementAndGet();
+
+            maximum.accumulateAndGet(
+                    current, Math::max
+            );
+
+            entered.countDown();
+
+            try {
+
+                if (!release.await(
+                        20, TimeUnit.SECONDS)) {
+
+                    throw new java.io.IOException(
+                            "Test worker timed out"
+                    );
+                }
+
+                // Finish at robots verification to avoid
+                // submitting a second expansion phase.
+                return reply(503, "text/plain", "");
+
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
+
+                throw new java.io.IOException(e);
+
+            } finally {
+
+                active.decrementAndGet();
+            }
+
+        }, System::nanoTime);
+
+        ExecutorService callers =
+                Executors.newFixedThreadPool(40);
+
+        List<Future<CrawlBatch>> pending =
+                new ArrayList<>();
+
+        try {
+
+            long limit = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(30);
+
+            // Occupy all eight global workers.
+            for (int i = 1; i <= 8; i++) {
+
+                SearchCandidate input = candidate(i);
+
+                pending.add(callers.submit(
+                        () -> crawler.crawlCandidates(
+                                List.of(input), limit)
+                ));
+            }
+
+            assertTrue(
+                    entered.await(5, TimeUnit.SECONDS),
+                    "Eight workers should start"
+            );
+
+            assertEquals(8, active.get());
+
+            // Fill all thirty-two queue positions.
+            for (int i = 9; i <= 40; i++) {
+
+                SearchCandidate input = candidate(i);
+
+                pending.add(callers.submit(
+                        () -> crawler.crawlCandidates(
+                                List.of(input), limit)
+                ));
+            }
+
+            awaitQueueSize(32);
+
+            assertEquals(
+                    8, WebCrawler.activeCrawlWorkers()
+            );
+
+            assertEquals(
+                    32, WebCrawler.queuedCrawlTasks()
+            );
+
+            // The forty-first job must be rejected.
+            var rejected = crawler.crawlCandidates(
+                    List.of(candidate(41)),
+                    deadline()
+            );
+
+            assertTrue(rejected.capacityRejected());
+            assertFalse(rejected.deadlineExceeded());
+
+            assertEquals(
+                    1, rejected.results().size()
+            );
+
+            assertTrue(
+                    rejected.results().get(0).partial()
+            );
+
+            assertNull(
+                    rejected.results().get(0).root()
+            );
+
+            assertEquals(8, maximum.get());
+
+            // Allow all previously accepted jobs to finish.
+            release.countDown();
+
+            for (var future : pending) {
+
+                var batch = future.get(
+                        10, TimeUnit.SECONDS
+                );
+
+                assertFalse(batch.capacityRejected());
+                assertFalse(batch.deadlineExceeded());
+
+                assertEquals(
+                        1, batch.results().size()
+                );
+            }
+
+            assertEquals(8, maximum.get());
+
+            awaitQueueSize(0);
+
+            // Verify that the pool can accept new work again.
+            var recovered = new WebCrawler((uri, d) -> {
+
+                if (uri.getPath().equals("/robots.txt")) {
+                    return reply(404, "text/plain", "");
+                }
+
+                return reply(
+                        200, "text/html", "Music"
+                );
+
+            }, System::nanoTime);
+
+            var result = recovered.crawlCandidates(
+                    List.of(candidate(42)),
+                    deadline()
+            );
+
+            assertFalse(result.capacityRejected());
+            assertFalse(result.deadlineExceeded());
+            assertNotNull(result.results().get(0).root());
+            assertFalse(result.results().get(0).partial());
+
+        } finally {
+
+            release.countDown();
+
+            callers.shutdownNow();
+
+            callers.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+    }
+
+    @Test
+    void expiredQueuedJobsAreCancelledWithoutFetching()
+            throws Exception {
+
+        var entered = new CountDownLatch(8);
+        var release = new CountDownLatch(1);
+
+        var blocker = new WebCrawler((uri, limit) -> {
+
+            entered.countDown();
+
+            try {
+
+                release.await(
+                        15, TimeUnit.SECONDS
+                );
+
+                return reply(503, "text/plain", "");
+
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
+
+                throw new java.io.IOException(e);
+            }
+
+        }, System::nanoTime);
+
+        ExecutorService callers =
+                Executors.newFixedThreadPool(8);
+
+        List<Future<CrawlBatch>> pending =
+                new ArrayList<>();
+
+        try {
+
+            long blockerDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(20);
+
+            // Keep every global worker occupied.
+            for (int i = 1; i <= 8; i++) {
+
+                SearchCandidate input = candidate(i);
+
+                pending.add(callers.submit(
+                        () -> blocker.crawlCandidates(
+                                List.of(input),
+                                blockerDeadline
+                        )
+                ));
+            }
+
+            assertTrue(
+                    entered.await(5, TimeUnit.SECONDS)
+            );
+
+            var unexpectedRequests =
+                    new AtomicInteger();
+
+            var queuedCrawler = new WebCrawler(
+                    (uri, limit) -> {
+
+                        unexpectedRequests.incrementAndGet();
+
+                        return reply(
+                                200, "text/html", "Music"
+                        );
+
+                    },
+                    System::nanoTime
+            );
+
+            long shortDeadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(1);
+
+            // These jobs cannot start before the deadline.
+            var batch = queuedCrawler.crawlCandidates(
+                    candidates(3),
+                    shortDeadline
+            );
+
+            assertTrue(batch.deadlineExceeded());
+            assertFalse(batch.capacityRejected());
+
+            assertEquals(
+                    3, batch.results().size()
+            );
+
+            for (var result : batch.results()) {
+
+                assertNull(result.root());
+                assertTrue(result.partial());
+            }
+
+            assertEquals(
+                    0, unexpectedRequests.get()
+            );
+
+            // Cancelled queued jobs must be removed.
+            awaitQueueSize(0);
+
+            release.countDown();
+
+            for (var future : pending) {
+
+                future.get(10, TimeUnit.SECONDS);
+            }
+
+            assertEquals(
+                    0, unexpectedRequests.get()
+            );
+
+        } finally {
+
+            release.countDown();
+
+            callers.shutdownNow();
+
+            callers.awaitTermination(
+                    5, TimeUnit.SECONDS
+            );
+        }
+    }
+
+    private static void awaitQueueSize(int expected)
+            throws InterruptedException {
+
+        long limit = System.nanoTime()
+                + TimeUnit.SECONDS.toNanos(5);
+
+        while (WebCrawler.queuedCrawlTasks() != expected
+                && System.nanoTime() - limit < 0) {
+
+            Thread.sleep(10);
+        }
+
+        assertEquals(
+                expected,
+                WebCrawler.queuedCrawlTasks()
+        );
+    }
 }

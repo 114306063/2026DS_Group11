@@ -23,6 +23,14 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
                         return thread;
                     });
 
+    private static final ThreadPoolExecutor OUTPUT_READERS =
+            new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS,
+                    new SynchronousQueue<>(), task -> {
+                        Thread thread = new Thread(task, "moogle-curl-reader");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new ThreadPoolExecutor.AbortPolicy());
+
     static final int MAX_BYTES = 1024 * 1024;
 
     interface Resolver {
@@ -171,9 +179,9 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
             throw new CrawlFailure(FETCH_FAILED);
         }
 
-        try (var stream = process.getInputStream()) {
+        try {
 
-            byte[] bytes = stream.readNBytes(MAX_BYTES + 8193);
+            byte[] bytes = readProcessOutput(process, deadline);
 
             if (bytes.length > MAX_BYTES + 8192) {
                 throw new CrawlFailure(RESPONSE_TOO_LARGE);
@@ -235,6 +243,37 @@ final class PublicPageFetcher implements WebCrawler.Fetcher {
 
         } finally {
             process.destroyForcibly();
+        }
+    }
+
+    private static byte[] readProcessOutput(Process process, long deadline)
+            throws IOException {
+        Future<byte[]> reader;
+        try {
+            reader = OUTPUT_READERS.submit(() -> {
+                try (var stream = process.getInputStream()) {
+                    return stream.readNBytes(MAX_BYTES + 8193);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            process.destroyForcibly();
+            throw new CrawlFailure(CAPACITY_REJECTED);
+        }
+        try {
+            return reader.get(remaining(deadline), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw timeoutFailure(deadline);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CrawlFailure(System.nanoTime() - deadline >= 0
+                    ? DEADLINE_EXCEEDED : FETCH_FAILED);
+        } catch (ExecutionException e) {
+            throw new CrawlFailure(FETCH_FAILED);
+        } finally {
+            if (!reader.isDone()) {
+                process.destroyForcibly();
+                reader.cancel(true);
+            }
         }
     }
 

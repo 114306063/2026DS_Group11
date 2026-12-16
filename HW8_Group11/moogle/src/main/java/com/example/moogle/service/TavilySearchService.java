@@ -16,6 +16,14 @@ import java.util.function.LongSupplier;
 @Service
 public class TavilySearchService {
 
+    private static final ThreadPoolExecutor SEARCH_POOL =
+            new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(32), task -> {
+                        Thread thread = new Thread(task, "moogle-tavily");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new ThreadPoolExecutor.AbortPolicy());
+
     private final boolean enabled;
     private final String apiKey;
     private final RestTemplate client;
@@ -164,7 +172,35 @@ public class TavilySearchService {
 
         ensureAvailable();
         ensureRemaining(deadlineNanos);
+        Future<List<SearchCandidate>> future;
+        try {
+            future = SEARCH_POOL.submit(() -> searchWithinDeadline(searchQuery, deadlineNanos));
+        } catch (RejectedExecutionException e) {
+            throw new SearchFailure(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        try {
+            long remaining = deadlineNanos - clock.getAsLong();
+            if (remaining <= 0) throw new SearchFailure(HttpStatus.GATEWAY_TIMEOUT);
+            List<SearchCandidate> candidates = future.get(remaining, TimeUnit.NANOSECONDS);
+            ensureRemaining(deadlineNanos);
+            return candidates;
+        } catch (TimeoutException e) {
+            throw new SearchFailure(HttpStatus.GATEWAY_TIMEOUT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SearchFailure(HttpStatus.GATEWAY_TIMEOUT);
+        } catch (ExecutionException e) {
+            ensureRemaining(deadlineNanos);
+            if (e.getCause() instanceof SearchFailure failure) throw failure;
+            throw new SearchFailure(HttpStatus.BAD_GATEWAY);
+        } finally {
+            future.cancel(true);
+            SEARCH_POOL.purge();
+        }
+    }
 
+    private List<SearchCandidate> searchWithinDeadline(String searchQuery, long deadlineNanos) {
+        ensureRemaining(deadlineNanos);
         RestTemplate transport = client;
 
         // Create a request-local transport when using the production

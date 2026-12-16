@@ -13,6 +13,7 @@ import java.nio.charset.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.LongSupplier;
+import java.util.function.Consumer;
 
 import static com.example.moogle.service.CrawlFailure.Reason.*;
 import static com.example.moogle.service.CrawlFailure.Stage.*;
@@ -45,6 +46,14 @@ public class WebCrawler {
                     },
                     new ThreadPoolExecutor.AbortPolicy()
             );
+
+    static int activeCrawlWorkers() {
+        return CRAWL_POOL.getActiveCount();
+    }
+
+    static int queuedCrawlTasks() {
+        return CRAWL_POOL.getQueue().size();
+    }
 
     record Reply(int status, String type, String redirect, byte[] bytes) {
 
@@ -148,6 +157,7 @@ public class WebCrawler {
         );
 
         WebNode node = visit.node(root, 0);
+        visit.flushDiagnostics();
 
         boolean partial = visit.partial || node == null;
 
@@ -213,13 +223,14 @@ public class WebCrawler {
 
         for (CandidateWork item : work) {
 
+            item.visit.flushDiagnostics();
             CrawlResult result = item.result();
 
             results.add(result);
 
             deadlineExceeded |= item.deadlineExceeded
                 || item.visit.deadlineExceeded;
-            capacityRejected |= item.capacityRejected;
+            capacityRejected |= item.capacityRejected || item.visit.capacityRejected;
 
             LOG.atInfo()
                     .addKeyValue("requestId", requestId)
@@ -375,6 +386,7 @@ public class WebCrawler {
 
         volatile WebPage rootPage;
         volatile WebNode completedTree;
+        volatile WebNode progressTree;
 
         volatile boolean rootFinished;
         volatile boolean expansionFinished;
@@ -412,6 +424,9 @@ public class WebCrawler {
             } else {
 
                 rootPage = visit.fetchPage(rootUri, 0);
+                if (rootPage != null) {
+                    progressTree = new WebNode(rootPage, List.of());
+                }
             }
 
             rootFinished = true;
@@ -422,7 +437,7 @@ public class WebCrawler {
             if (rootPage != null) {
 
                 completedTree =
-                        visit.expandPage(rootPage, 0);
+                        visit.expandPage(rootPage, 0, tree -> progressTree = tree);
             }
 
             expansionFinished = true;
@@ -431,6 +446,9 @@ public class WebCrawler {
         CrawlResult result() {
 
             WebNode tree = completedTree;
+            if (tree == null) {
+                tree = progressTree;
+            }
 
             if (tree == null && rootPage != null) {
 
@@ -451,6 +469,10 @@ public class WebCrawler {
         }
     }
 
+    private record DiagnosticKey(CrawlFailure.Reason reason,
+            CrawlFailure.Stage stage, int depth, Integer httpStatus,
+            boolean normalLimit) {}
+
     private final class Visit {
 
         final String host;
@@ -467,6 +489,9 @@ public class WebCrawler {
         volatile int requests;
         volatile boolean partial;
         volatile boolean deadlineExceeded;
+        volatile boolean capacityRejected;
+        private final Map<DiagnosticKey, Integer> diagnostics = new LinkedHashMap<>();
+        private boolean diagnosticsFlushed;
 
         Visit(
                 String host,
@@ -486,39 +511,44 @@ public class WebCrawler {
             return clock.getAsLong() - deadline >= 0;
         }
 
-        void record(
-                CrawlFailure.Reason reason,
-                CrawlFailure.Stage stage,
-                int depth,
-                Integer httpStatus) {
+        synchronized void record(CrawlFailure.Reason reason,
+                CrawlFailure.Stage stage, int depth, Integer httpStatus) {
+            recordDiagnostic(reason, stage, depth, httpStatus,
+                    reason == DEPTH_LIMIT || reason == PAGE_LIMIT);
+        }
 
-            boolean normalLimit =
-                    reason == DEPTH_LIMIT || reason == PAGE_LIMIT;
-                    if (reason == DEADLINE_EXCEEDED) {
-                        deadlineExceeded = true;
-                    }
-
-            if (!normalLimit || !ranked) {
-                partial = true;
+        synchronized void recordDiagnostic(CrawlFailure.Reason reason,
+                CrawlFailure.Stage stage, int depth, Integer httpStatus,
+                boolean normalLimit) {
+            if (diagnosticsFlushed) return;
+            if (reason == DEADLINE_EXCEEDED) {
+                if (deadlineExceeded) return;
+                deadlineExceeded = true;
             }
+            if (reason == CAPACITY_REJECTED) capacityRejected = true;
+            if (!normalLimit || !ranked) partial = true;
+            diagnostics.merge(new DiagnosticKey(reason, stage, depth,
+                    httpStatus, normalLimit), 1, Integer::sum);
+        }
 
-            var event = normalLimit
-                    ? LOG.atDebug()
-                    : LOG.atInfo();
-
-            event.addKeyValue("requestId", requestId)
-                    .addKeyValue("originalRank", originalRank)
-                    .addKeyValue("host", host)
-                    .addKeyValue("stage", stage)
-                    .addKeyValue("depth", depth)
-                    .addKeyValue("reason", reason)
-                    .addKeyValue("count", 1);
-
-            if (httpStatus != null) {
-                event.addKeyValue("httpStatus", httpStatus);
+        synchronized void flushDiagnostics() {
+            if (diagnosticsFlushed) return;
+            diagnosticsFlushed = true;
+            for (var entry : diagnostics.entrySet()) {
+                DiagnosticKey key = entry.getKey();
+                var event = key.normalLimit() ? LOG.atDebug() : LOG.atInfo();
+                event.addKeyValue("requestId", requestId)
+                        .addKeyValue("originalRank", originalRank)
+                        .addKeyValue("host", host)
+                        .addKeyValue("stage", key.stage())
+                        .addKeyValue("depth", key.depth())
+                        .addKeyValue("reason", key.reason())
+                        .addKeyValue("count", entry.getValue());
+                if (key.httpStatus() != null) {
+                    event.addKeyValue("httpStatus", key.httpStatus());
+                }
+                event.log("crawler_stop");
             }
-
-            event.log("crawler_stop");
         }
 
         CrawlFailure classify(IOException error) {
@@ -543,6 +573,9 @@ public class WebCrawler {
         }
 
         Reply get(URI uri) throws IOException {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new CrawlFailure(FETCH_FAILED);
+            }
 
             if (requests >= MAX_REQUESTS) {
                 throw new CrawlFailure(PAGE_LIMIT);
@@ -652,10 +685,8 @@ public class WebCrawler {
 
                     CrawlFailure failure = classify(e);
 
-                    record(
-                            failure.reason(), ROBOTS,
-                            depth, failure.httpStatus()
-                    );
+                    recordDiagnostic(failure.reason(), ROBOTS,
+                            depth, failure.httpStatus(), false);
 
                     return null;
                 }
@@ -702,10 +733,8 @@ public class WebCrawler {
 
                     CrawlFailure failure = classify(e);
 
-                    record(
-                            failure.reason(), stage,
-                            depth, failure.httpStatus()
-                    );
+                    recordDiagnostic(failure.reason(), stage,
+                            depth, failure.httpStatus(), false);
 
                     return null;
                 }
@@ -716,64 +745,47 @@ public class WebCrawler {
 
         // Expand an already fetched page into a website tree.
         WebNode expandPage(WebPage page, int depth) {
+            return expandPage(page, depth, tree -> {});
+        }
 
+        WebNode expandPage(WebPage page, int depth, Consumer<WebNode> publish) {
             List<WebNode> children = new ArrayList<>();
-
+            publish.accept(new WebNode(page, children));
             int attempts = 0;
-
             for (String link : page.links()) {
-
                 URI child = CrawlUrls.canonical(link);
-
-                if (child == null
-                        || !host.equals(child.getHost())
-                        || seen.contains(child)) {
-
-                    continue;
-                }
-
+                if (child == null || !host.equals(child.getHost()) || seen.contains(child)) continue;
                 if (depth >= MAX_DEPTH) {
-
-                    record(
-                            DEPTH_LIMIT, CHILD,
-                            depth + 1, null
-                    );
-
+                    record(DEPTH_LIMIT, CHILD, depth + 1, null);
                     continue;
                 }
-
-                if (attempts >= MAX_CHILDREN
-                        || requests >= MAX_REQUESTS) {
-
-                    record(
-                            PAGE_LIMIT, CHILD,
-                            depth + 1, null
-                    );
-
+                if (attempts >= MAX_CHILDREN || requests >= MAX_REQUESTS) {
+                    record(PAGE_LIMIT, CHILD, depth + 1, null);
                     continue;
                 }
-
                 if (expired()) {
-
-                    record(
-                            DEADLINE_EXCEEDED, CHILD,
-                            depth + 1, null
-                    );
-
+                    record(DEADLINE_EXCEEDED, CHILD, depth + 1, null);
                     break;
                 }
-
-                attempts++;
-
-                WebNode childNode =
-                        node(child, depth + 1);
-
-                if (childNode != null) {
-                    children.add(childNode);
+                if (Thread.currentThread().isInterrupted()) {
+                    record(FETCH_FAILED, CHILD, depth + 1, null);
+                    break;
                 }
+                attempts++;
+                WebPage childPage = fetchPage(child, depth + 1);
+                if (childPage == null) continue;
+                List<WebNode> previousChildren = List.copyOf(children);
+                WebNode childNode = expandPage(childPage, depth + 1, childSnapshot -> {
+                    List<WebNode> snapshot = new ArrayList<>(previousChildren);
+                    snapshot.add(childSnapshot);
+                    publish.accept(new WebNode(page, snapshot));
+                });
+                children.add(childNode);
+                publish.accept(new WebNode(page, children));
             }
-
-            return new WebNode(page, children);
+            WebNode result = new WebNode(page, children);
+            publish.accept(result);
+            return result;
         }
     }
 }
