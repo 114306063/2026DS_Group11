@@ -37,6 +37,22 @@ class TavilySearchServiceTest {
         server.verify();
     }
 
+    @Test void skipsSchemelessCandidateWithoutLosingValidResultsOrRenumbering() {
+        String response = """
+                {"results":[{"url":"https://music.example/a"},
+                            {"url":"//music.example/b"},
+                            {"url":"https://music.example/c"}]}
+                """;
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+
+        var results = search.searchCandidates("music");
+
+        assertEquals(List.of("https://music.example/a", "https://music.example/c"),
+                results.stream().map(c -> c.url()).toList());
+        assertEquals(List.of(1, 3), results.stream().map(c -> c.originalRank()).toList());
+        server.verify();
+    }
+
     @Test void legacyMapKeepsLastUrlForRepeatedTitle() throws IOException {
         server.expect(requestTo(endpoint)).andRespond(withSuccess(fixture(), MediaType.APPLICATION_JSON));
         assertEquals("https://music.example/b", search.search("music").get("Song"));
