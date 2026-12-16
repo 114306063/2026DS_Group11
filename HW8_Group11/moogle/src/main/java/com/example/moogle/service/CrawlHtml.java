@@ -32,7 +32,7 @@ final class CrawlHtml extends HTMLEditorKit.ParserCallback {
         if (tag == HTML.Tag.SCRIPT || tag == HTML.Tag.STYLE) hidden = true;
         Object href = attrs.getAttribute(HTML.Attribute.HREF);
         if (tag == HTML.Tag.A && href != null) {
-            URI link = CrawlUrls.resolve(base, href.toString());
+            URI link = CrawlUrls.resolve(base, href.toString().trim());
             if (link != null) links.add(link.toString());
         }
     }
@@ -40,7 +40,7 @@ final class CrawlHtml extends HTMLEditorKit.ParserCallback {
     @Override
     public void handleSimpleTag(HTML.Tag tag, MutableAttributeSet attrs, int pos) {
         if (tag == HTML.Tag.BASE && !hasBase && attrs.getAttribute(HTML.Attribute.HREF) instanceof String href) {
-            URI next = CrawlUrls.resolve(url, href);
+            URI next = CrawlUrls.resolve(url, href.trim());
             if (next != null) { base = next; hasBase = true; }
         }
     }

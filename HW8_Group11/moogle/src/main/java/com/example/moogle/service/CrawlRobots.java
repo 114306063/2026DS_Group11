@@ -27,7 +27,7 @@ final class CrawlRobots {
                 groupStarted = true;
                 if (value.isEmpty()) continue;
                 Rule rule = name.equals("crawl-delay") ? new Rule("/", false) :
-                        new Rule(value, name.equals("allow"));
+                        new Rule(CrawlUrls.normalizeEscapes(value), name.equals("allow"));
                 if (agents.contains("*")) wildcard.add(rule);
                 if (agents.contains("mooglebot")) specific.add(rule);
             }
@@ -37,14 +37,13 @@ final class CrawlRobots {
 
     boolean allows(URI uri) {
         String target = uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
+        target = CrawlUrls.normalizeEscapes(target);
+        if (target == null) return false;
         int best = -1;
         boolean permitted = true;
         for (Rule rule : rules) {
-            // Ambiguous encodings or unsupported wildcard syntax: give the
-            // restrictive directive precedence and skip an uncertain allow.
-            boolean complex = rule.path.contains("%") || target.contains("%")
-                    || !rule.path.chars().allMatch(c -> c < 128);
-            if (complex) {
+            // Keep malformed escapes fail-closed for restrictive rules.
+            if (rule.path == null) {
                 if (!rule.allow) return false;
                 continue;
             }

@@ -37,6 +37,22 @@ class TavilySearchServiceTest {
         server.verify();
     }
 
+    @Test void skipsSchemelessCandidateWithoutLosingValidResultsOrRenumbering() {
+        String response = """
+                {"results":[{"url":"https://music.example/a"},
+                            {"url":"//music.example/b"},
+                            {"url":"https://music.example/c"}]}
+                """;
+        server.expect(requestTo(endpoint)).andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+
+        var results = search.searchCandidates("music");
+
+        assertEquals(List.of("https://music.example/a", "https://music.example/c"),
+                results.stream().map(c -> c.url()).toList());
+        assertEquals(List.of(1, 3), results.stream().map(c -> c.originalRank()).toList());
+        server.verify();
+    }
+
     @Test void legacyMapKeepsLastUrlForRepeatedTitle() throws IOException {
         server.expect(requestTo(endpoint)).andRespond(withSuccess(fixture(), MediaType.APPLICATION_JSON));
         assertEquals("https://music.example/b", search.search("music").get("Song"));
@@ -79,4 +95,141 @@ class TavilySearchServiceTest {
             assertEquals("", results.get(9).description());
         }
     }
-}
+    @Test
+    void rankedSearchSendsExpandedQueryExactlyOnce()
+            throws IOException {
+
+        long deadline = System.nanoTime()
+                + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+        server.expect(once(), requestTo(endpoint))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().json("""
+                        {
+                            "query": "Queen music band",
+                            "max_results": 10
+                        }
+                        """))
+                .andRespond(
+                        withSuccess(
+                                fixture(),
+                                MediaType.APPLICATION_JSON
+                        )
+                );
+
+        var results = search.searchCandidates(
+                "Queen music band", deadline);
+
+        assertEquals(
+                        List.of(1, 3),
+                        results.stream()
+                                .map(c -> c.originalRank())
+                                .toList()
+                );
+
+                server.verify();
+        }
+
+        @Test
+        void rankedSearchExpiredDeadlineMakesNoRequest() {
+
+                var clock =
+                        new java.util.concurrent.atomic.AtomicLong(100);
+
+                var worker = new TavilySearchService(
+                        true, "fixture", client, clock::get);
+
+                var failure = assertThrows(
+                        TavilySearchService.SearchFailure.class,
+                        () -> worker.searchCandidates("Queen", 100)
+                );
+
+                assertEquals(
+                        HttpStatus.GATEWAY_TIMEOUT,
+                        failure.status
+                );
+
+                server.verify();
+        }
+
+        @Test
+        void rankedSearchRejectsResponseAfterDeadline() {
+
+                long deadline = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+                var clock =
+                        new java.util.concurrent.atomic.AtomicLong(0);
+
+                var worker = new TavilySearchService(
+                        true, "fixture", client, clock::get);
+
+                server.expect(once(), requestTo(endpoint))
+                        .andRespond(request -> {
+
+                        clock.set(deadline);
+
+                        return withSuccess(
+                                "{\"results\":[]}",
+                                MediaType.APPLICATION_JSON
+                        ).createResponse(request);
+                        });
+
+                var failure = assertThrows(
+                        TavilySearchService.SearchFailure.class,
+                        () -> worker.searchCandidates("Queen", deadline)
+                );
+
+                assertEquals(
+                        HttpStatus.GATEWAY_TIMEOUT,
+                        failure.status
+                );
+
+                server.verify();
+        }
+
+        @Test
+        void rankedSearchDoesNotRetryEmptyResults() {
+
+                long deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+                server.expect(once(), requestTo(endpoint))
+                        .andRespond(
+                                withSuccess(
+                                        "{\"results\":[]}",
+                                        MediaType.APPLICATION_JSON
+                                )
+                        );
+
+                assertTrue(
+                        search.searchCandidates(
+                                "Queen music band", deadline
+                        ).isEmpty()
+                );
+
+                server.verify();
+        }
+
+        @Test
+        void rankedSearchDoesNotRetryUpstreamFailure() {
+
+                long deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+                server.expect(once(), requestTo(endpoint))
+                        .andRespond(withServerError());
+
+                var failure = assertThrows(
+                        TavilySearchService.SearchFailure.class,
+                        () -> search.searchCandidates(
+                                "Queen music band", deadline)
+                );
+
+                assertEquals(
+                        HttpStatus.BAD_GATEWAY,
+                        failure.status
+                );
+
+                server.verify();
+        }
+        }

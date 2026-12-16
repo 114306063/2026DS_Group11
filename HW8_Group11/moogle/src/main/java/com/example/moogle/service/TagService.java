@@ -22,17 +22,22 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * Result tags (member D), following INTERFACE.md v1.1.
+ * Result tags (member D).
  *
- * <p>Domain tags come from {@code data/music_sites.csv} (columns {@code host,tag}, owned by B):
- * a tag applies when the URL host equals a listed host or is a subdomain of it (dot boundary,
- * so {@code fakeexample.com} does not match {@code example.com}). "內容完整" is added for a
- * scored, non-partial result with at least one sub-page whose own score is above 0. Tags are
- * ordered 歌詞網站, 串流平台, 音樂百科, 內容完整, de-duplicated and capped at three.
+ * Supports INTERFACE.md v1.1 and v1.2.
+ * Both versions share domain matching, tag ordering,
+ * deduplication and the maximum of three tags.
  *
- * <p>Tags are decoration, so a missing or invalid CSV never makes {@link #getTags} fail: the
- * whole file is rejected (no partial load), one warning is logged, and only the
- * completeness tag remains available. The load happens once and is not retried.
+ * Legacy results use "內容完整".
+ * Ranked results use "爬取範圍內成功".
+ *
+ * Completeness requires a formally scored,
+ * non-partial result with at least one positive
+ * raw sub-page score.
+ *
+ * Domain tags are loaded from data/music_sites.csv.
+ * Missing or invalid CSV data disables domain tags
+ * without disabling completeness evaluation.
  */
 @Service
 public class TagService {
@@ -41,6 +46,7 @@ public class TagService {
     private static final String RESOURCE = "/data/music_sites.csv";
     private static final String HEADER = "host,tag";
     private static final String CONTENT_COMPLETE = "內容完整";
+    private static final String RANKED_CONTENT_COMPLETE = "爬取範圍內成功";
     /** Domain tags in their contract order. */
     private static final List<String> DOMAIN_TAG_ORDER = List.of("歌詞網站", "串流平台", "音樂百科");
     private static final Set<String> DOMAIN_TAGS = Set.copyOf(DOMAIN_TAG_ORDER);
@@ -59,30 +65,91 @@ public class TagService {
         this.resource = resource;
     }
 
-    public List<String> getTags(String url, boolean scored, boolean partial, List<SubPageScore> subPages) {
+        // Legacy v1.1 API.
+    public List<String> getTags(
+            String url,
+            boolean scored,
+            boolean partial,
+            List<SubPageScore> subPages) {
+
+        return buildTags(
+                url,
+                scored,
+                partial,
+                subPages,
+                CONTENT_COMPLETE
+        );
+    }
+
+    // Ranked v1.2 API.
+    public List<String> getRankedTags(
+            String url,
+            boolean scored,
+            boolean partial,
+            List<SubPageScore> subPages) {
+
+        return buildTags(
+                url,
+                scored,
+                partial,
+                subPages,
+                RANKED_CONTENT_COMPLETE
+        );
+    }
+
+    // Shared tag logic for both interface versions.
+    private List<String> buildTags(
+            String url,
+            boolean scored,
+            boolean partial,
+            List<SubPageScore> subPages,
+            String completenessTag) {
+
         Set<String> matched = new HashSet<>();
+
         String host = hostOf(url);
+
         if (host != null) {
-            for (Map.Entry<String, String> site : siteTags().entrySet()) {
+
+            for (Map.Entry<String, String> site
+                    : siteTags().entrySet()) {
+
                 String listed = site.getKey();
-                if (host.equals(listed) || host.endsWith("." + listed)) {
+
+                if (host.equals(listed)
+                        || host.endsWith("." + listed)) {
+
                     matched.add(site.getValue());
                 }
             }
         }
 
         List<String> tags = new ArrayList<>();
+
+        // Keep the domain tags in contract order.
         for (String tag : DOMAIN_TAG_ORDER) {
+
             if (matched.contains(tag)) {
                 tags.add(tag);
             }
         }
-        if (scored && !partial && hasPositiveSubPage(subPages)) {
-            tags.add(CONTENT_COMPLETE);
-        }
-        return List.copyOf(tags.subList(0, Math.min(tags.size(), MAX_TAGS)));
-    }
 
+        // Completeness requires formal scoring,
+        // no crawling failure and a positive sub-page.
+        if (scored
+                && !partial
+                && hasPositiveSubPage(subPages)) {
+
+            tags.add(completenessTag);
+        }
+
+        return List.copyOf(
+                tags.subList(
+                        0,
+                        Math.min(tags.size(), MAX_TAGS)
+                )
+        );
+    }
     private static boolean hasPositiveSubPage(List<SubPageScore> subPages) {
         return subPages != null && subPages.stream().anyMatch(page -> page.pageScore() > 0);
     }
