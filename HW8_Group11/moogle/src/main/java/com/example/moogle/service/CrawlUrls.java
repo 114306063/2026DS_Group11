@@ -2,8 +2,11 @@ package com.example.moogle.service;
 
 import java.net.URI;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 final class CrawlUrls {
+    private static final Pattern ESCAPE = Pattern.compile("%[0-9a-fA-F]{2}");
+
     private CrawlUrls() {}
 
     static URI canonical(String raw) {
@@ -20,7 +23,11 @@ final class CrawlUrls {
             if (port >= 0 && port != (scheme.equals("https") ? 443 : 80)) authority += ":" + port;
             String path = uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
             String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
-            return URI.create(scheme + "://" + authority + path + query).normalize();
+            // Use the same ASCII representation for visited URLs and HTTP requests.
+            URI normalized = URI.create(scheme + "://" + authority + path + query).normalize();
+            String ascii = normalized.toASCIIString();
+            if (ascii.indexOf('%') < 0) return normalized;
+            return URI.create(ESCAPE.matcher(ascii).replaceAll(match -> match.group().toUpperCase(Locale.ROOT)));
         } catch (IllegalArgumentException e) {
             return null;
         }
