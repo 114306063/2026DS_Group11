@@ -2,16 +2,18 @@
 
 ## 現行 main 基準
 
-查核提交 `79d882915276cd72881967459ae1c0d641143f79`。Maven 專案在 `HW8_Group11/moogle/`，以 Java 17 為目標，Spring Boot 版本以 pom 為準。主頁沿用 `/api/search`；`/?ranked=1` 使用 v1.1 ranked endpoint 和建議詞。正式關鍵字及網站標籤 CSV 已打包（#14）。#15、#16 的真人與爬蟲診斷留在 [測試文件](TESTING.md)。當時的三組評分覆蓋率為 8/28，重複連結計次及停止原因仍待處理。
+基準 main `b7688b5` 已合併 v1.2 ranked API（#37）。`/` 使用舊搜尋，`/?ranked=1` 使用 v1.1，`/?ranked=1&version=1.2` 使用新版。Java 編譯目標為 17。歷史紀錄及後續驗收見 [測試文件](TESTING.md) 與 [v1.2 驗收報告](V12_ACCEPTANCE.md)。
 
-## v1.2 目標資料流
+## v1.2 資料流
+
+下圖包含 #38 交付的期限、工作合併、快取和回應完成計次接線。
 
 ```mermaid
 flowchart TD
     UI[前端 E] --> HTTP[Controller E]
-    HTTP --> JOB[期限、同查詢合併與快取 E]
+    HTTP --> PLAN[查詢計畫與關鍵字 B]
+    PLAN --> JOB[期限、同查詢合併與快取 E]
     JOB --> R[Ranker E]
-    R --> PLAN[查詢計畫與關鍵字 B]
     R --> T[Tavily A]
     R --> W[根頁優先批次爬取 A]
     R --> TREE[遞迴網站評分 D]
