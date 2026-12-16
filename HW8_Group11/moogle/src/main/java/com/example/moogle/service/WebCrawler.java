@@ -254,134 +254,69 @@ public class WebCrawler {
                 capacityRejected
         );
     }
-        private void runPhase(
-            List<CandidateWork> work,
-            long deadline,
-            boolean rootPhase) {
+    private void runPhase(List<CandidateWork> work, long deadline, boolean rootPhase) {
+        var stage = rootPhase ? ROOT : CHILD;
+        int depth = rootPhase ? 0 : 1;
+        BlockingQueue<FutureTask<Void>> finished = new ArrayBlockingQueue<>(PER_QUERY_LIMIT);
+        Map<FutureTask<Void>, CandidateWork> active = new LinkedHashMap<>();
+        var remaining = work.iterator();
 
-        for (int start = 0;
-                start < work.size();
-                start += PER_QUERY_LIMIT) {
-
-            int end = Math.min(
-                    start + PER_QUERY_LIMIT,
-                    work.size()
-            );
-
-            Map<CandidateWork, Future<?>> futures =
-                    new LinkedHashMap<>();
-
-            for (int i = start; i < end; i++) {
-
-                CandidateWork item = work.get(i);
-
-                                if (Thread.currentThread().isInterrupted()
-                        || clock.getAsLong() - deadline >= 0) {
-
-                    item.deadlineExceeded = true;
-
-                    item.visit.record(
-                            DEADLINE_EXCEEDED,
-                            rootPhase ? ROOT : CHILD,
-                            rootPhase ? 0 : 1,
-                            null
-                    );
-
-                    continue;
-                }
-
-                try {
-
-                    Future<?> future =
-                            CRAWL_POOL.submit(() -> {
-
-                                if (rootPhase) {
-                                    item.fetchRoot();
-                                } else {
-                                    item.expandRoot();
-                                }
-                            });
-
-                    futures.put(item, future);
-
-                } catch (RejectedExecutionException e) {
-
-                    item.capacityRejected = true;
-
-                    item.visit.record(
-                            CAPACITY_REJECTED,
-                            rootPhase ? ROOT : CHILD,
-                            rootPhase ? 0 : 1,
-                            null
-                    );
-                }
-            }
-
-            for (var entry : futures.entrySet()) {
-
-                CandidateWork item = entry.getKey();
-                Future<?> future = entry.getValue();
-
-                try {
-
-                    if (future.isDone()) {
-
-                        future.get();
-
-                    } else {
-
-                        long remaining =
-                                deadline - clock.getAsLong();
-
-                        if (remaining <= 0) {
-
-                            throw new TimeoutException();
+        // Refill a free slot within this phase only. Queue the actual FutureTask
+        // in the pool so purge can remove cancelled work before it starts.
+        try {
+            while (remaining.hasNext() || !active.isEmpty()) {
+                while (remaining.hasNext() && active.size() < PER_QUERY_LIMIT) {
+                    if (Thread.currentThread().isInterrupted() || clock.getAsLong() >= deadline) {
+                        return;
+                    }
+                    CandidateWork item = remaining.next();
+                    FutureTask<Void> task = new FutureTask<Void>(() -> {
+                        if (rootPhase) item.fetchRoot();
+                        else item.expandRoot();
+                        return null;
+                    }) {
+                        @Override
+                        protected void done() {
+                            finished.add(this);
                         }
-
-                        future.get(
-                                remaining,
-                                TimeUnit.NANOSECONDS
-                        );
+                    };
+                    try {
+                        CRAWL_POOL.execute(task);
+                        active.put(task, item);
+                    } catch (RejectedExecutionException e) {
+                        item.capacityRejected = true;
+                        item.visit.record(CAPACITY_REJECTED, stage, depth, null);
                     }
+                }
+                if (active.isEmpty()) break;
 
-                                } catch (TimeoutException e) {
-
-                    item.deadlineExceeded = true;
-                    future.cancel(true);
-
-                    item.visit.record(
-                            DEADLINE_EXCEEDED,
-                            rootPhase ? ROOT : CHILD,
-                            rootPhase ? 0 : 1,
-                            null
-                    );
-
-                } catch (InterruptedException e) {
-
-                    item.deadlineExceeded = true;
-                    future.cancel(true);
-
-                    for (Future<?> pending : futures.values()) {
-                        pending.cancel(true);
-                    }
-
-                    Thread.currentThread().interrupt();
-
-                } catch (ExecutionException
-                        | CancellationException e) {
-
-                    item.visit.record(
-                            FETCH_FAILED,
-                            rootPhase ? ROOT : CHILD,
-                            rootPhase ? 0 : 1,
-                            null
-                    );
+                var task = finished.poll(deadline - clock.getAsLong(), TimeUnit.NANOSECONDS);
+                if (task == null) return;
+                CandidateWork item = active.remove(task);
+                try {
+                    task.get();
+                } catch (ExecutionException | CancellationException e) {
+                    item.visit.record(FETCH_FAILED, stage, depth, null);
                 }
             }
-
-            CRAWL_POOL.purge();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            // A completed snapshot may still be waiting in the completion queue.
+            active.forEach((task, item) -> {
+                if (task.cancel(true)) {
+                    item.deadlineExceeded = true;
+                    item.visit.record(DEADLINE_EXCEEDED, stage, depth, null);
+                }
+            });
+            remaining.forEachRemaining(item -> {
+                item.deadlineExceeded = true;
+                item.visit.record(DEADLINE_EXCEEDED, stage, depth, null);
+            });
+            if (!active.isEmpty()) CRAWL_POOL.purge();
         }
     }
+
         private final class CandidateWork {
 
         final SearchCandidate candidate;
