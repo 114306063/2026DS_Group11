@@ -107,4 +107,29 @@ class RelatedKeywordServiceTest {
         var terms = service.extract("query", List.of(a));
         assertEquals(List.of("Velvet"), terms);
     }
+
+    @Test void removesCitationAndNavigationNoise() {
+        var a = result("a.example", "cite note references",
+                "citation bibliography retrieved archived Velvet", 1);
+        assertEquals(List.of("Velvet"), service.extract("query", List.of(a)));
+    }
+
+    @Test void prefersCompleteNamesOverRedundantTokens() {
+        var a = result("a.example", "Freddie Mercury",
+                "Freddie Mercury", 1);
+        var b = result("b.example", "Freddie Mercury",
+                "Freddie Mercury", 2);
+        var terms = service.extract("Queen", List.of(a, b));
+        assertTrue(terms.contains("Freddie Mercury"), terms.toString());
+        assertFalse(terms.contains("Freddie"), terms.toString());
+        assertFalse(terms.contains("Mercury"), terms.toString());
+    }
+
+    @Test void retainsSingleWordsWithBroaderIndependentEvidence() {
+        var a = result("a.example", "Freddie Mercury", "", 1);
+        var b = result("b.example", "Mercury", "Mercury", 2);
+        var c = result("c.example", "Mercury", "Mercury", 3);
+        var terms = service.extract("query", List.of(a, b, c));
+        assertTrue(terms.contains("Mercury"), terms.toString());
+    }
 }
