@@ -58,10 +58,10 @@ class AiOverviewServiceTest {
     @Test void preservesOrderAndRejectsUnsafeOrDuplicateSources() {
         var inputs = List.of(INPUT.get(0), INPUT.get(0), new SearchInput("bad","javascript:alert(1)","x"),
                 INPUT.get(1), new SearchInput("empty","https://example.net",""),
-                new SearchInput("sixth","https://example.net/six","not selected"));
+                new SearchInput("sixth","https://example.net/six","usable sixth source"));
         var sources = AiOverviewService.selectSources(inputs);
-        assertEquals(List.of("Song","Album"), sources.stream().map(Source::title).toList());
-        assertEquals(List.of(1,2), sources.stream().map(Source::id).toList());
+        assertEquals(List.of("Song","Album","sixth"), sources.stream().map(Source::title).toList());
+        assertEquals(List.of(1,2,3), sources.stream().map(Source::id).toList());
     }
     @Test void boundsInputAndCallsOnce() {
         var calls = new AtomicInteger();
@@ -171,5 +171,33 @@ class AiOverviewServiceTest {
         assertEquals(Status.SUCCESS, service.summarize("song", "1.2", INPUT).status());
         assertEquals(Status.SUCCESS, service.summarize("song", "1.1", INPUT).status());
         assertEquals(2, calls.get());
+    }
+    @Test void prefersOtherEvidenceBeforeSharingPlatformsWithoutChangingRankWithinTier() {
+        var rows = List.of(new SearchInput("Personal post", "https://www.facebook.com/music", "Personal post evidence"),
+                INPUT.get(0), new SearchInput("Upload", "https://www.scribd.com/music", "Uploaded evidence"),
+                INPUT.get(1), new SearchInput("Another post", "https://m.facebook.com/music", "Other social evidence"),
+                new SearchInput("Sixth", "https://music.example/a", "Distinct sixth evidence"));
+        var sources = AiOverviewService.selectSources(rows);
+        assertEquals(List.of("Song", "Album", "Sixth"), sources.stream().map(Source::title).toList());
+        assertEquals(List.of(1, 2, 3), sources.stream().map(Source::id).toList());
+    }
+    @Test void usesSharingPlatformOnlyAsBoundedFallbackAndGroupsSubdomains() {
+        var rows = List.of(new SearchInput("First post", "https://www.facebook.com/a", "First post evidence"),
+                new SearchInput("Second post", "https://m.facebook.com/b", "Second post evidence"),
+                new SearchInput("Video", "https://www.youtube.com/a", "Video evidence"), INPUT.get(0));
+        assertEquals(List.of("Song", "First post"), AiOverviewService.selectSources(rows).stream().map(Source::title).toList());
+        assertEquals(List.of("First post", "Video"), AiOverviewService.selectSources(rows.subList(0, 3)).stream().map(Source::title).toList());
+        var enough = new ArrayList<>(rows); enough.add(INPUT.get(1));
+        assertEquals(List.of("Song", "Album"), AiOverviewService.selectSources(enough).stream().map(Source::title).toList());
+    }
+    @Test void doesNotTreatLookalikeDomainAsSharingPlatformAndLimitsWindowToTen() {
+        var rows = new ArrayList<SearchInput>();
+        rows.add(new SearchInput("Lookalike", "https://facebook.com.example.org/music", "Different host evidence"));
+        rows.add(INPUT.get(0)); rows.add(INPUT.get(1));
+        assertEquals(List.of("Lookalike", "Song", "Album"), AiOverviewService.selectSources(rows).stream().map(Source::title).toList());
+        rows.clear();
+        for (int i = 0; i < 10; i++) rows.add(new SearchInput("empty", "https://example.net/" + i, ""));
+        rows.add(INPUT.get(0));
+        assertTrue(AiOverviewService.selectSources(rows).isEmpty());
     }
 }

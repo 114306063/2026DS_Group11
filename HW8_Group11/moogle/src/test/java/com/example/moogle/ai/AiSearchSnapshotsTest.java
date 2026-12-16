@@ -57,14 +57,14 @@ class AiSearchSnapshotsTest {
         assertEquals("a", store.lookup("s", a).query());
         assertEquals("c", store.lookup("s", c).query());
     }
-    @Test void firstFiveOnlyAndSnapshotIsImmutable() {
+    @Test void firstTenOnlyAndSnapshotIsImmutable() {
         var rows = new ArrayList<SearchResult>();
-        for (int i = 0; i < 7; i++) rows.add(row("song" + i, true));
+        for (int i = 0; i < 12; i++) rows.add(row("song" + i, true));
         var id = store.capture("s", "music", "1.1", rows);
         rows.clear();
         var evidence = store.lookup("s", id);
-        assertEquals(5, evidence.rows().size());
-        assertEquals("song4", evidence.rows().get(4).title());
+        assertEquals(10, evidence.rows().size());
+        assertEquals("song9", evidence.rows().get(9).title());
         assertThrows(UnsupportedOperationException.class, () -> evidence.rows().clear());
     }
     @Test void invalidEmptyAndDisabledCannotIssueIdentifiers() {

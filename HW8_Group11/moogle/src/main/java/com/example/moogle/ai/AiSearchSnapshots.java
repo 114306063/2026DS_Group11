@@ -48,8 +48,8 @@ public final class AiSearchSnapshots {
                 || query.codePointCount(0, query.length()) > 200 || results == null
                 || !("1.1".equals(version) || "1.2".equals(version))) return null;
         var rows = new ArrayList<SearchInput>();
-        // The first five ranked results are the only candidates. Do not rerank.
-        for (int i = 0; i < Math.min(5, results.size()); i++) {
+        // Bounded ranked window for AI source selection only; ordinary ranking is unchanged.
+        for (int i = 0; i < Math.min(AiOverviewService.MAX_INPUT_RESULTS, results.size()); i++) {
             SearchResult row;
             if ("1.2".equals(version) && results.get(i) instanceof RankedSearchResult ranked) {
                 // ORIGINAL lacks a valid relevance score; skip for AI only. WEB zero/negative

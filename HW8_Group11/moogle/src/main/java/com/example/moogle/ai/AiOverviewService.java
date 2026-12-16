@@ -9,7 +9,11 @@ import com.example.moogle.ai.AiOverviewModels.*;
 /** Independent, bounded, optional summarization. Does not fetch URLs or alter ranking. */
 public final class AiOverviewService {
     private static final int MAX_SOURCES = 3;
-    private static final int MAX_INPUT_RESULTS = 5;
+    static final int MAX_INPUT_RESULTS = 10;
+    private static final int MIN_PREFERRED_SOURCES = 2;
+    private static final Set<String> LOWER_PRIORITY_DOMAINS = Set.of(
+            "facebook.com", "instagram.com", "threads.net", "threads.com", "twitter.com", "x.com",
+            "reddit.com", "youtube.com", "youtu.be", "scribd.com", "prezi.com", "slideshare.net", "fandom.com");
     private static final int DESCRIPTION_LIMIT = 360;
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])");
     private static final int CACHE_LIMIT = 32;
@@ -97,13 +101,15 @@ public final class AiOverviewService {
         }
     }
 
+    private record Candidate(String title, String url, String description, String hostKey,
+                             boolean lowerPriority) {}
+
     static List<Source> selectSources(List<SearchInput> results) {
         if (results == null) return List.of();
-        var selected = new ArrayList<Source>();
-        var seenUrls = new HashSet<String>();
-        var seenHosts = new HashSet<String>();
-        var seenEvidence = new HashSet<String>();
-        // Preserve result order, but exclude clearly unsuitable sources for AI only.
+        var preferred = new ArrayList<Candidate>();
+        var fallback = new ArrayList<Candidate>();
+        // Inspect only the bounded server-provided ranked window; preserve order within each tier.
+        // Platform type is a heuristic, not a guarantee of editorial authority or factual accuracy.
         for (int i = 0; i < Math.min(MAX_INPUT_RESULTS, results.size()); i++) {
             SearchInput row = results.get(i);
             if (row == null) continue;
@@ -111,24 +117,41 @@ public final class AiOverviewService {
             String title = clean(row.title(), 100);
             String description = evidenceText(row.description());
             if (url == null || title.isBlank() || description.isBlank()) continue;
-            URI uri = URI.create(url);
-            String host = uri.getHost().toLowerCase(Locale.ROOT);
-            String label = title.toLowerCase(Locale.ROOT);
-            if (lowQuality(host, label)) continue;
-            // Keep query parameters; ignore fragments only for citation deduplication.
-            String urlKey = url.split("#", 2)[0];
+            String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
+            if (lowQuality(host, title.toLowerCase(Locale.ROOT))) continue;
             String hostKey = host.replaceFirst("^www\\.", "");
-            if (hostKey.endsWith(".wikipedia.org")) hostKey = "wikipedia.org";
-            String evidenceKey = fingerprint(description);
-            if (evidenceKey.isEmpty() || seenUrls.contains(urlKey) || seenHosts.contains(hostKey)
+            if (hostMatches(host, "wikipedia.org")) hostKey = "wikipedia.org";
+            // Different subdomains of the same known sharing platform are not independent sources.
+            for (String domain : LOWER_PRIORITY_DOMAINS) {
+                if (hostMatches(host, domain)) { hostKey = domain; break; }
+            }
+            boolean lower = LOWER_PRIORITY_DOMAINS.contains(hostKey);
+            Candidate candidate = new Candidate(title, url, description, hostKey, lower);
+            (lower ? fallback : preferred).add(candidate);
+        }
+        var selected = new ArrayList<Source>();
+        var seenUrls = new HashSet<String>();
+        var seenHosts = new HashSet<String>();
+        var seenEvidence = new HashSet<String>();
+        preferred.addAll(fallback);
+        for (Candidate candidate : preferred) {
+            // Do not fill an otherwise useful summary with sharing-platform evidence just to reach 3.
+            if (selected.size() == MAX_SOURCES
+                    || (candidate.lowerPriority() && selected.size() >= MIN_PREFERRED_SOURCES)) break;
+            String urlKey = candidate.url().split("#", 2)[0];
+            String evidenceKey = fingerprint(candidate.description());
+            if (evidenceKey.isEmpty() || seenUrls.contains(urlKey) || seenHosts.contains(candidate.hostKey())
                     || seenEvidence.contains(evidenceKey)) continue;
             seenUrls.add(urlKey);
-            seenHosts.add(hostKey);
+            seenHosts.add(candidate.hostKey());
             seenEvidence.add(evidenceKey);
-            selected.add(new Source(selected.size() + 1, title, url, description));
-            if (selected.size() == MAX_SOURCES) break;
+            selected.add(new Source(selected.size() + 1, candidate.title(), candidate.url(), candidate.description()));
         }
         return List.copyOf(selected);
+    }
+
+    private static boolean hostMatches(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
     }
 
     private static boolean lowQuality(String host, String title) {
