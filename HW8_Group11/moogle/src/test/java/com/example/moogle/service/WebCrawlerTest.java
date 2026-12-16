@@ -32,6 +32,37 @@ class WebCrawlerTest {
 
     void html(String path, String body) { pages.put(path, reply(200, "text/html", body)); }
 
+    @Test void aboveRootLinksShareOneChildSlotWithTheRootRelativeUrl() {
+        html("/albums/index", """
+                <a href="../../../song">Song</a><a href="/%2E%2e/song">Alias</a>
+                <a href="/song">Duplicate</a><a href="/b">B</a><a href="/c">C</a>
+                """);
+        html("/song", "Song");
+        html("/b", "B");
+        html("/c", "C");
+
+        var result = crawler.crawl(origin + "/albums/index");
+        assertEquals(List.of("/robots.txt", "/albums/index", "/song", "/b", "/c"), requests);
+        assertEquals(3, result.root().children().size());
+        assertFalse(result.partial());
+    }
+
+    @Test void robotsChecksTheFinalPathAfterAnAboveRootRedirect() {
+        pages.put("/robots.txt", reply(200, "text/plain", "User-agent: *\nDisallow: /private"));
+        pages.put("/start", new WebCrawler.Reply(302, "text/html", "../%2e%2e/private", new byte[0]));
+
+        var result = crawler.crawl(origin + "/start");
+        assertEquals(List.of("/robots.txt", "/start"), requests);
+        assertNull(result.root());
+        assertTrue(result.partial());
+    }
+
+    @Test void aboveRootNormalizationPreservesQueryAndLiteralDotPrefixes() {
+        assertEquals(origin + "/?next=/../b", CrawlUrls.canonical(origin + "/../../..?next=/../b").toString());
+        assertEquals(origin + "/", CrawlUrls.canonical(origin + "/../").toString());
+        assertEquals(origin + "/..song/%2F", CrawlUrls.canonical(origin + "/../..song/%2F").toString());
+    }
+
     @Test void unreservedEscapesDoNotConsumeExtraChildSlots() {
         html("/", """
                 <a href="/%61">A</a><a href="/a">duplicate</a>
