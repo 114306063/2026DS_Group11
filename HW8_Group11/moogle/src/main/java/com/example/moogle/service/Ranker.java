@@ -108,8 +108,8 @@ public class Ranker {
     }
 
     private RankedSearchCoordinator.Outcome rankV12(QueryPlan plan, long deadlineNanos) {
-        var rankingKeywords = keywords.getRankingKeywords(plan.originalQuery());
-        var legacyKeywords = keywords.getKeywords(plan.originalQuery());
+        var rankingKeywords = timed("ranking_keywords", () -> keywords.getRankingKeywords(plan.originalQuery()));
+        var legacyKeywords = timed("legacy_keywords", () -> keywords.getKeywords(plan.originalQuery()));
         return rankV12(plan, deadlineNanos,
                 page -> relevance.scorePage(page, legacyKeywords, rankingKeywords,
                         RelevancePrototype.Policy.CONTRACT_V12),

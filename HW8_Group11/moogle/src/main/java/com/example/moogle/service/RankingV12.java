@@ -36,10 +36,13 @@ final class RankingV12 {
             Function<WebPage, PageRelevance> scorePage,
             Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
         long started = System.nanoTime();
-        long[] scoringNanos = {0};
+        long[] siteNanos = {0};
+        long[] pageNanos = {0};
+        long[] summaryNanos = {0};
         var ranked = rank(candidates, crawlBatch,
-                root -> measureScoring(scoringNanos, () -> siteRanker.scoreRankedTree(root, scorePage)),
-                candidate -> measureScoring(scoringNanos, () -> scoreSummary.apply(candidate)));
+                root -> measureScoring(siteNanos, () -> siteRanker.scoreRankedTree(root,
+                        page -> measureScoring(pageNanos, () -> scorePage.apply(page)))),
+                candidate -> measureScoring(summaryNanos, () -> scoreSummary.apply(candidate)));
         var response = toResponse(ranked.stream().map(result -> {
             var search = result.candidate();
             var tags = tagService.getRankedTags(search.url(), search.scored(), search.partial(), search.subPages());
@@ -48,8 +51,12 @@ final class RankingV12 {
             return new Result(tagged, result.rankSource(), result.rankScore(), result.fallbackScore(),
                     result.keywordMatched());
         }).toList());
-        Ranker.logStage("scoring", scoringNanos[0]);
-        Ranker.logStage("sort_and_assemble", System.nanoTime() - started - scoringNanos[0]);
+        long assembled = System.nanoTime();
+        Ranker.logStage("scoring", siteNanos[0] + summaryNanos[0]);
+        Ranker.logStage("page_scoring", pageNanos[0]);
+        Ranker.logStage("summary_scoring", summaryNanos[0]);
+        Ranker.logStage("site_aggregation", siteNanos[0] - pageNanos[0]);
+        Ranker.logStage("sort_and_assemble", assembled - started - siteNanos[0] - summaryNanos[0]);
         return response;
     }
 
