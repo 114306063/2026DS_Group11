@@ -77,7 +77,7 @@ class WebCrawlerBatchTest {
 
             return reply(
                     200, "text/html",
-                    "<title>" + uri.getHost() + "</title>"
+                    "<title>" + uri.getHost() + "</title><p>Music</p>"
             );
 
         }, System::nanoTime);

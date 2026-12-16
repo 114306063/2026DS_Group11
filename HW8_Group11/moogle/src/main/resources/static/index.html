@@ -189,6 +189,7 @@
   const previewV12 = ranked && pageParams.get('version') === '1.2';
   const scoreFormat = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
   let latestRequest = 0;
+  let activeSearch;
 
   function showLoading() {
     resultsBox.replaceChildren();
@@ -390,12 +391,12 @@
     return Object.entries(data).map(([title, url]) => ({ title, url }));
   }
 
-  async function showSuggestions(query, request) {
+  async function showSuggestions(query, request, signal) {
     try {
-      const response = await fetch('/api/search/suggestions?q=' + encodeURIComponent(query));
+      const response = await fetch('/api/search/suggestions?q=' + encodeURIComponent(query), { signal });
       if (!response.ok) return;
       const data = await response.json();
-      if (request !== latestRequest || !data) return;
+      if (signal.aborted || request !== latestRequest || !data) return;
       const groups = [['近期熱門搜尋', data.history], ['相關搜尋', data.related]];
       let remaining = 8;
       for (const [label, terms] of groups) {
@@ -430,6 +431,9 @@
     q = q.trim();
     const request = ++latestRequest;
     window.MoogleAI?.reset();
+    activeSearch?.abort();
+    activeSearch = new AbortController();
+    const { signal } = activeSearch;
     suggestionsBox.replaceChildren();
     if (q) showLoading();
     try {
@@ -441,19 +445,19 @@
 
       const endpoint = ranked ? '/api/search/ranked' : '/api/search';
       const version = previewV12 ? '&version=1.2' : '';
-      const response = await fetch(endpoint + '?q=' + encodeURIComponent(q) + version);
+      const response = await fetch(endpoint + '?q=' + encodeURIComponent(q) + version, { signal });
       if (!response.ok) throw new Error('搜尋請求失敗');
       const results = parseResults(await response.json());
-      if (request !== latestRequest) return;
+      if (signal.aborted || request !== latestRequest) return;
 
       statusBox.textContent = results.length
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       resultsBox.replaceChildren(...results.map(renderTrack));
       if (ranked) void window.MoogleAI?.start(q, results, resultsBox);
-      if (ranked) void showSuggestions(q, request);
+      if (ranked) void showSuggestions(q, request, signal);
     } catch {
-      if (request !== latestRequest) return;
+      if (signal.aborted || request !== latestRequest) return;
       resultsBox.replaceChildren();
       statusBox.textContent = '搜尋失敗，請稍後再試。';
     } finally {

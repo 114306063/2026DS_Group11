@@ -1,15 +1,22 @@
 package com.example.moogle.service;
 
+import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
+import com.example.moogle.model.PageRelevance;
+import com.example.moogle.model.QueryPlan;
+import com.example.moogle.model.RankedSearchResult;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
 import com.example.moogle.model.SiteScore;
 import com.example.moogle.model.WebNode;
+import com.example.moogle.model.WebPage;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import org.springframework.http.HttpStatus;
 
@@ -26,6 +33,8 @@ public class Ranker {
     private final WebCrawler crawler;
     private final SiteRanker siteRanker;
     private final TagService tagService;
+    private final RelevancePrototype relevance = new RelevancePrototype();
+    private final FallbackScoringPrototype fallback = new FallbackScoringPrototype();
 
     public Ranker(TavilySearchService search, KeywordService keywords, WebCrawler crawler,
                   SiteRanker siteRanker, TagService tagService) {
@@ -53,6 +62,36 @@ public class Ranker {
                 .map(candidate -> score(candidate, queryKeywords, deadline))
                 .sorted(RESULT_ORDER)
                 .toList();
+    }
+
+    public List<RankedSearchResult> rankV12(String originalQuery, long deadlineNanos) {
+        QueryPlan plan = keywords.planQuery(originalQuery);
+        var rankingKeywords = keywords.getRankingKeywords(plan.originalQuery());
+        var legacyKeywords = keywords.getKeywords(plan.originalQuery());
+        return rankV12(plan, deadlineNanos,
+                page -> relevance.scorePage(page, legacyKeywords, rankingKeywords,
+                        RelevancePrototype.Policy.CONTRACT_V12),
+                candidate -> fallback.scoreSummary(candidate.title(), candidate.description(), rankingKeywords))
+                .results();
+    }
+
+    RankedSearchCoordinator.Outcome rankV12(
+            QueryPlan plan, long deadlineNanos, Function<WebPage, PageRelevance> scorePage,
+            Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
+        List<SearchCandidate> candidates;
+        try {
+            candidates = search.searchCandidates(plan.searchQuery(), deadlineNanos);
+        } catch (RuntimeException exception) {
+            throw new UpstreamFailure(exception);
+        }
+        if (candidates.isEmpty()) {
+            return new RankedSearchCoordinator.Outcome(List.of(), new CrawlBatch(List.of(), false, false));
+        }
+
+        CrawlBatch batch = crawler.crawlCandidates(candidates, deadlineNanos);
+        var results = RankingV12.rankWithSiteServices(candidates, batch, siteRanker, tagService,
+                scorePage, scoreSummary);
+        return new RankedSearchCoordinator.Outcome(results, batch);
     }
 
     private SearchResult score(SearchCandidate candidate, List<Keyword> queryKeywords, long deadline) {
