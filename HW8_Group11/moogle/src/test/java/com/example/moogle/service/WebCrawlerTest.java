@@ -32,6 +32,21 @@ class WebCrawlerTest {
 
     void html(String path, String body) { pages.put(path, reply(200, "text/html", body)); }
 
+    @Test void pr28QueryEvidenceComesOnlyFromTheQueenArticle() throws IOException {
+        html("/queen", fixture("pr28-queen.html"));
+        html("/settings", fixture("pr28-settings.html"));
+        var queen = crawler.crawl(origin + "/queen");
+        var settings = crawler.crawl(origin + "/settings");
+
+        assertFalse(queen.partial());
+        assertFalse(settings.partial());
+        assertEquals("Queen recording notes", queen.root().page().title());
+        assertEquals("Queen recorded Bohemian Rhapsody for the album A Night at the Opera.",
+                queen.root().page().bodyText());
+        assertEquals("Account help", settings.root().page().title());
+        assertEquals("Change your profile settings.", settings.root().page().bodyText());
+    }
+
     @Test void aboveRootLinksShareOneChildSlotWithTheRootRelativeUrl() {
         html("/albums/index", """
                 <a href="../../../song">Song</a><a href="/%2E%2e/song">Alias</a>
@@ -643,5 +658,39 @@ class WebCrawlerTest {
         assertNotNull(result.root());
         assertTrue(result.partial());
         assertTrue(result.root().children().isEmpty());
+    }
+
+    @Test void nestedSongKeepsProseOnceAndPreservesDiscoveryLinks() throws IOException {
+        html("/", fixture("song.html"));
+        var page = crawler.crawl(origin).root().page();
+        assertEquals("Queen & Opera", page.title());
+        assertEquals("Bohemian Rhapsody\nQueen 樂團", page.bodyText());
+        assertEquals(List.of(origin + "/other"), page.links());
+    }
+
+    @Test void settingsCannotMatchThroughRecommendationsOrNavigation() throws IOException {
+        html("/", fixture("settings.html"));
+        assertEquals("Settings", crawler.crawl(origin).root().page().bodyText());
+    }
+
+    @Test void shortIntroIncludesAdjacentProse() {
+        html("/", "<main>Intro</main><div><p>First paragraph</p><p>Second paragraph</p></div>");
+        assertEquals("Intro\nFirst paragraph\nSecond paragraph", crawler.crawl(origin).root().page().bodyText());
+    }
+
+    @Test void shortMetadataAndIncompleteDivPagesRemainUsable() {
+        html("/", "<div role='main' class='radio-lyrics'>歌手 Queen</div><div>Other</div>");
+        assertEquals("歌手 Queen", crawler.crawl(origin).root().page().bodyText());
+        html("/", "<div>Album</div><div>Album</div><div>Opera");
+        assertEquals("Album\nOpera", crawler.crawl(origin).root().page().bodyText());
+    }
+
+    @Test void missingBodyCannotBecomeAScoredPage() {
+        for (String empty : List.of("", "<title>Queen</title><div id='app'></div><script>load()</script>")) {
+            html("/", empty);
+            var result = crawler.crawl(origin);
+            assertNull(result.root());
+            assertTrue(result.partial());
+        }
     }
 }
