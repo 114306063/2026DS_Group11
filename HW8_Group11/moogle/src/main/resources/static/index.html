@@ -156,6 +156,7 @@
   #resultSummary p { margin: 6px 0; }
   .ranking-score { font-weight: 700; }
 </style>
+<link rel="stylesheet" href="/ai-overview.css">
 </head>
 <body>
 <div class="wrap">
@@ -183,6 +184,7 @@
     <button type="button" id="cancelSearch" class="chip">取消搜尋</button>
   </div>
   <button type="button" id="retrySearch" class="chip" hidden>重試</button>
+  <div id="aiOverview"></div>
   <div id="results"></div>
   <div id="dynamicKeywords" class="suggestions" hidden></div>
   <div id="suggestions" class="suggestions"></div>
@@ -192,10 +194,12 @@
   </div>
 </div>
 
+<script src="/ai-overview.js"></script>
 <script>
   const record = document.getElementById('record');
   const statusBox = document.getElementById('status');
   const resultsBox = document.getElementById('results');
+  const aiOverviewBox = document.getElementById('aiOverview');
   const suggestionsBox = document.getElementById('suggestions');
   const dynamicKeywordsBox = document.getElementById('dynamicKeywords');
   const pageParams = new URLSearchParams(location.search);
@@ -508,6 +512,7 @@
   async function doSearch(q) {
     q = q.trim();
     const request = ++latestRequest;
+    window.MoogleAI?.reset();
     activeSearch?.abort();
     activeSearch = new AbortController();
     const { signal } = activeSearch;
@@ -560,6 +565,7 @@
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       showResults(results, performance.now() - started);
+      if (ranked && results.length) void window.MoogleAI?.start(response.headers.get('X-Moogle-AI-Search-Id'), aiOverviewBox);
       if (ranked) {
         const budget = { remaining: 8, seen: new Set([keywordKey(q)]) };
         if (previewV12 && results.length) showDynamicKeywords(response.headers.get('X-Moogle-Related-Keywords'), budget);
