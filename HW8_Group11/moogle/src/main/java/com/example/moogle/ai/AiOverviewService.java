@@ -15,7 +15,7 @@ public final class AiOverviewService {
     private static final int CACHE_LIMIT = 32;
     private static final long CACHE_TTL = TimeUnit.MINUTES.toNanos(10);
     private static final System.Logger LOG = System.getLogger(AiOverviewService.class.getName());
-    private record CacheKey(String query, List<Source> sources) {}
+    private record CacheKey(String query, String version, List<Source> sources) {}
     private record CacheEntry(Overview overview, long created) {}
     private final LinkedHashMap<CacheKey, CacheEntry> cache = new LinkedHashMap<>(16, .75f, true);
 
@@ -53,12 +53,16 @@ public final class AiOverviewService {
     }
 
     public Overview summarize(String query, List<SearchInput> rankedResults) {
+        return summarize(query, "1.1", rankedResults);
+    }
+
+    Overview summarize(String query, String version, List<SearchInput> rankedResults) {
         long started = System.nanoTime();
         if (!settings.enabled()) return Overview.empty(Status.DISABLED);
         String cleanQuery = clean(query, 200);
         List<Source> sources = selectSources(rankedResults);
         if (cleanQuery.isBlank() || sources.isEmpty()) return Overview.empty(Status.INSUFFICIENT_DATA);
-        CacheKey key = new CacheKey(cleanQuery, sources);
+        CacheKey key = new CacheKey(query, version, sources);
         Overview hit = cached(key);
         if (hit != null) return report(hit, started, true);
         long deadline = started + settings.timeout().toNanos();

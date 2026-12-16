@@ -23,7 +23,7 @@ try {
     Write-Warning 'Ollama warm-up failed. Starting ordinary search with AI disabled. Start Ollama and rerun this script to enable AI.'
     $env:MOOGLE_AI_ENABLED = 'false'
 }
-Write-Host 'Open http://localhost:8080/?ranked=1 after Spring Boot starts.'
+Write-Host 'Open http://localhost:8080/?ranked=1&version=1.2 after Spring Boot starts.'
 Push-Location -LiteralPath $project
 try { & .\mvnw.cmd spring-boot:run; if ($LASTEXITCODE -ne 0) { throw 'Spring Boot exited with an error.' } }
 finally { Pop-Location }

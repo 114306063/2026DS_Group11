@@ -63,26 +63,27 @@
     }
     p.append(links, element('p', 'moogle-ai-note', 'AI 根據搜尋摘要整理，可能有誤，請查閱原始來源。'));
   }
-  async function start(query, results, anchor) {
+  async function start(searchId, anchor) {
     reset(); const token = generation;
-    if (!anchor || !Array.isArray(results) || !results.length) return;
+    if (!anchor || typeof searchId !== 'string' || !/^[0-9a-f-]{36}$/.test(searchId)) return;
     const controller = new AbortController(); active = controller;
     let p = null, ticker = null; const timer = setTimeout(() => controller.abort(), 125000);
     try {
       const config = await fetch('/api/ai/overview', {signal: controller.signal});
-      if (!config.ok || !(await config.json()).enabled || token !== generation) return;
+      if (!config.ok || !(await config.json()).enabled || token !== generation || controller.signal.aborted) return;
       p = panel(anchor); const loading = element('p', 'moogle-ai-loading', '正在整理搜尋來源…'); loading.setAttribute('role', 'status'); p.append(loading);
       const started = Date.now();
       ticker = setInterval(() => {
         const seconds = Math.floor((Date.now() - started) / 1000);
         loading.textContent = '正在整理搜尋來源… 已經過 ' + seconds + ' 秒（一般搜尋結果可先閱讀）';
       }, 1000);
-      const rows = results.slice(0, 5).map(r => ({title: String(r.title || '').slice(0, 400), url: String(r.url || '').slice(0, 2048), description: String(r.description || '').slice(0, 2000)}));
-      const response = await fetch('/api/ai/overview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:query.slice(0,400), results:rows}), signal:controller.signal});
+      const response = await fetch('/api/ai/overview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({searchId}), signal:controller.signal});
       if (!response.ok) throw Error('unavailable'); const data = await response.json();
-      if (token !== generation) return; clearInterval(ticker); loading.remove();
+      if (token !== generation) return;
+      if (controller.signal.aborted) throw Error('aborted');
+      clearInterval(ticker); loading.remove();
       if (data.status !== 'SUCCESS') {
-        const message = {TIMEOUT:'智慧摘要生成逾時，請稍後重試。', BUSY:'AI 正在處理其他查詢，請稍後重試。', INSUFFICIENT_DATA:'目前沒有足夠的搜尋摘要素材。', INVALID_RESPONSE:'AI 未能產生有效摘要，請參考一般搜尋結果。'};
+        const message = {TIMEOUT:'智慧摘要生成逾時，請稍後重試。', BUSY:'AI 正在處理其他查詢，請稍後重試。', INSUFFICIENT_DATA:'搜尋素材不足或已過期，請重新搜尋。', INVALID_RESPONSE:'AI 未能產生有效摘要，請參考一般搜尋結果。'};
         p.append(element('p','moogle-ai-note', message[data.status] || '智慧摘要暫時無法使用，請參考一般搜尋結果。')); return;
       }
       render(p, data);

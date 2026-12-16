@@ -454,7 +454,7 @@
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       resultsBox.replaceChildren(...results.map(renderTrack));
-      if (ranked) void window.MoogleAI?.start(q, results, resultsBox);
+      if (ranked && results.length) void window.MoogleAI?.start(response.headers.get('X-Moogle-AI-Search-Id'), resultsBox);
       if (ranked) void showSuggestions(q, request, signal);
     } catch {
       if (signal.aborted || request !== latestRequest) return;

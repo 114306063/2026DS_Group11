@@ -163,4 +163,13 @@ class AiOverviewServiceTest {
         assertEquals("重點摘要", result.sections().get(0).heading());
         assertEquals(1, result.sections().get(0).items().size());
     }
+    @Test void cacheSeparatesRankingVersionsEvenWithIdenticalEvidence() {
+        var calls = new AtomicInteger();
+        var service = new AiOverviewService(ON, (q,s) -> { calls.incrementAndGet(); return answer(1); });
+        assertEquals(Status.SUCCESS, service.summarize("song", "1.1", INPUT).status());
+        assertEquals(Status.SUCCESS, service.summarize("song", "1.2", INPUT).status());
+        assertEquals(Status.SUCCESS, service.summarize("song", "1.2", INPUT).status());
+        assertEquals(Status.SUCCESS, service.summarize("song", "1.1", INPUT).status());
+        assertEquals(2, calls.get());
+    }
 }
