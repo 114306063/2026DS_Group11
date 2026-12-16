@@ -1,7 +1,6 @@
 package com.example.moogle.service;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 final class CrawlRobots {
@@ -28,7 +27,7 @@ final class CrawlRobots {
                 groupStarted = true;
                 if (value.isEmpty()) continue;
                 Rule rule = name.equals("crawl-delay") ? new Rule("/", false) :
-                        new Rule(comparisonPath(value), name.equals("allow"));
+                        new Rule(CrawlUrls.normalizeEscapes(value), name.equals("allow"));
                 if (agents.contains("*")) wildcard.add(rule);
                 if (agents.contains("mooglebot")) specific.add(rule);
             }
@@ -36,35 +35,9 @@ final class CrawlRobots {
         return new CrawlRobots(matchesBot ? specific : wildcard);
     }
 
-    // RFC 9309 §2.2.2: decode only unreserved ASCII. Encoded delimiters
-    // and wildcard characters must remain distinct from rule syntax.
-    private static String comparisonPath(String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        StringBuilder result = new StringBuilder(bytes.length);
-        HexFormat hex = HexFormat.of().withUpperCase();
-        for (int i = 0; i < bytes.length; i++) {
-            int octet = Byte.toUnsignedInt(bytes[i]);
-            if (octet == '%') {
-                if (i + 2 >= bytes.length || !HexFormat.isHexDigit(bytes[i + 1])
-                        || !HexFormat.isHexDigit(bytes[i + 2])) return null;
-                octet = HexFormat.fromHexDigit(bytes[i + 1]) * 16 + HexFormat.fromHexDigit(bytes[i + 2]);
-                i += 2;
-                if (octet < 128 && (Character.isLetterOrDigit(octet) || "-._~".indexOf(octet) >= 0)) {
-                    result.append((char) octet);
-                    continue;
-                }
-            } else if (octet > 32 && octet < 127) {
-                result.append((char) octet);
-                continue;
-            }
-            result.append('%').append(hex.toHexDigits((byte) octet));
-        }
-        return result.toString();
-    }
-
     boolean allows(URI uri) {
         String target = uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
-        target = comparisonPath(target);
+        target = CrawlUrls.normalizeEscapes(target);
         if (target == null) return false;
         int best = -1;
         boolean permitted = true;
