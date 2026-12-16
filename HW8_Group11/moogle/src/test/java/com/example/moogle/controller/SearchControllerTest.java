@@ -375,6 +375,8 @@ class SearchControllerTest {
             v12.perform(get(RANKED).param("q", term).param("version", "1.2")).andExpect(status().isOk());
         }
         assertThat(output.getAll()).contains("query_plan", "tavily", "crawl", "scoring", "sort_and_assemble",
+                "ranking_keywords", "legacy_keywords", "page_scoring", "summary_scoring", "site_aggregation",
+                "related_keywords",
                 "ranked_cache_miss", "ranked_cache_hit", "ranked_work_finished", "ranked_http_finished",
                 "serializeAndWriteMs", "requestId", "workId").doesNotContain(term);
         verify(search).searchCandidates(eq(term), anyLong());

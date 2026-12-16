@@ -25,6 +25,12 @@ final class RankedSearchCompletionFilter extends OncePerRequestFilter {
         request.setAttribute(COMPLETION, completion);
     }
 
+    static void relatedKeywordsElapsed(long elapsedNanos) {
+        LOG.atInfo().addKeyValue("requestId", MDC.get("rankedRequestId"))
+                .addKeyValue("stage", "related_keywords")
+                .addKeyValue("elapsedMicros", TimeUnit.NANOSECONDS.toMicros(elapsedNanos)).log("ranked_stage");
+    }
+
     static void responseReady(HttpServletRequest request) {
         request.setAttribute(RESPONSE_READY, System.nanoTime());
     }

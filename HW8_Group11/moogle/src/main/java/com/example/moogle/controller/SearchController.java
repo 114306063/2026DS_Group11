@@ -123,6 +123,7 @@ public class SearchController {
                 completion -> RankedSearchCompletionFilter.onCompletion(request, completion));
         var response = ResponseEntity.ok();
         if (!results.isEmpty()) {
+            long started = System.nanoTime();
             try {
                 var terms = relatedKeywords.extract(query, results);
                 if (!terms.isEmpty()) {
@@ -132,6 +133,8 @@ public class SearchController {
                 }
             } catch (RuntimeException ignored) {
                 // Recommendations are optional. Keep the ranked response available.
+            } finally {
+                RankedSearchCompletionFilter.relatedKeywordsElapsed(System.nanoTime() - started);
             }
         }
         return response.body(results);

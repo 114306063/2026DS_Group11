@@ -3,6 +3,7 @@ package com.example.moogle.service;
 import com.example.moogle.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -192,7 +193,9 @@ public class WebCrawler {
         }
 
         // Phase 1: fetch candidate roots.
+        long rootsStarted = clock.getAsLong();
         runPhase(work, deadlineNanos, true);
+        long rootsElapsed = clock.getAsLong() - rootsStarted;
 
         // Scheduling a finished site can make an unrelated timeout mark it partial.
         List<CandidateWork> expandable =
@@ -217,7 +220,9 @@ public class WebCrawler {
             }
         }
 
+        long childrenStarted = clock.getAsLong();
         runPhase(expandable, deadlineNanos, false);
+        long childrenElapsed = clock.getAsLong() - childrenStarted;
 
         List<CrawlResult> results =
                 new ArrayList<>();
@@ -248,6 +253,13 @@ public class WebCrawler {
                     .log("crawler_complete");
         }
 
+        LOG.atInfo().addKeyValue("requestId", requestId)
+                .addKeyValue("workId", MDC.get("rankedWorkId"))
+                .addKeyValue("rootMicros", TimeUnit.NANOSECONDS.toMicros(rootsElapsed))
+                .addKeyValue("childMicros", TimeUnit.NANOSECONDS.toMicros(childrenElapsed))
+                .addKeyValue("deadlineExceeded", deadlineExceeded)
+                .addKeyValue("capacityRejected", capacityRejected)
+                .log("crawler_batch_finished");
         return new CrawlBatch(
                 results,
                 deadlineExceeded,
