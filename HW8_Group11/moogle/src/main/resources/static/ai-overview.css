@@ -1,0 +1,14 @@
+#moogle-ai-overview { max-width: 100%; margin: 0 0 18px; padding: clamp(14px,3vw,24px); border: 1px solid #7860b8; border-radius: 18px; background: linear-gradient(145deg,#33225d,#231943); color: #f4efff; overflow-wrap: anywhere; }
+.moogle-ai-title { color:#dac5ff; font-size:18px; margin:0 0 12px; }
+.moogle-ai-section h3 { font-size:16px; margin:12px 0 6px; }
+.moogle-ai-section ul { padding-inline-start:22px; margin:6px 0 12px; }
+.moogle-ai-section li { margin:5px 0; }
+.moogle-ai a { color:#e4d5ff; text-decoration:underline; text-underline-offset:3px; }
+.moogle-ai-cite { font-size:13px; white-space:nowrap; }
+.moogle-ai-toggle { display:block; width:100%; padding:9px; margin:12px 0; font:inherit; color:#f4efff; border:1px solid #9a80d0; border-radius:999px; background:transparent; cursor:pointer; }
+.moogle-ai-sources { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.moogle-ai-sources a { max-width:100%; padding:4px 9px; border:1px solid #7860b8; border-radius:12px; font-size:13px; }
+.moogle-ai-note { color:#c1b5db; font-size:12px; margin-bottom:0; }
+.moogle-ai-loading { color:#dac5ff; animation:moogle-ai-pulse 1.2s ease-in-out infinite; }
+@keyframes moogle-ai-pulse { 50% { opacity:.55; } }
+@media(prefers-reduced-motion:reduce) { .moogle-ai-loading { animation:none; } }

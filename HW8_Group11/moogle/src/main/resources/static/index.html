@@ -151,6 +151,7 @@
     .subpages li { grid-template-columns: minmax(0, 1fr) minmax(0, 45%); }
   }
 </style>
+<link rel="stylesheet" href="/ai-overview.css">
 </head>
 <body>
 <div class="wrap">
@@ -177,6 +178,7 @@
   <div id="suggestions" class="suggestions"></div>
 </div>
 
+<script src="/ai-overview.js"></script>
 <script>
   const record = document.getElementById('record');
   const statusBox = document.getElementById('status');
@@ -427,6 +429,7 @@
   async function doSearch(q) {
     q = q.trim();
     const request = ++latestRequest;
+    window.MoogleAI?.reset();
     suggestionsBox.replaceChildren();
     if (q) showLoading();
     try {
@@ -447,6 +450,7 @@
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       resultsBox.replaceChildren(...results.map(renderTrack));
+      if (ranked) void window.MoogleAI?.start(q, results, resultsBox);
       if (ranked) void showSuggestions(q, request);
     } catch {
       if (request !== latestRequest) return;
