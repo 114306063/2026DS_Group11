@@ -1,5 +1,6 @@
 package com.example.moogle.controller;
 
+import com.example.moogle.SearchSettings;
 import com.example.moogle.service.KeywordService;
 import com.example.moogle.service.SearchHistoryService;
 import com.example.moogle.service.TagService;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.text.Normalizer;
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,15 +38,17 @@ public class SearchController {
     private final Optional<Ranker> ranker;
     private final boolean tavilyConfigured;
     private final SearchHistoryService searchHistory;
+    private final long searchTimeoutNanos;
 
     public SearchController(TavilySearchService tavilySearchService,
                             Optional<KeywordService> keywords, Optional<WebCrawler> crawler,
                             Optional<SiteRanker> siteRanker, TagService tagService,
-                            SearchHistoryService searchHistory,
+                            SearchHistoryService searchHistory, SearchSettings settings,
                             @Value("${tavily.enabled:false}") boolean enabled,
                             @Value("${tavily.apiKey:}") String apiKey) {
         this.tavilySearchService = tavilySearchService;
         this.searchHistory = searchHistory;
+        this.searchTimeoutNanos = Duration.ofMillis(settings.deadlineMs()).toNanos();
         this.tavilyConfigured = enabled && !apiKey.isBlank();
         this.ranker = keywords.flatMap(keywordService -> crawler.flatMap(webCrawler ->
                 siteRanker.map(site -> new Ranker(tavilySearchService, keywordService, webCrawler, site, tagService))));
@@ -78,7 +82,8 @@ public class SearchController {
     }
 
     @GetMapping("/api/search/ranked")
-    public ResponseEntity<?> ranked(@RequestParam(value = "q", required = false) String q) {
+    public ResponseEntity<?> ranked(@RequestParam(value = "q", required = false) String q,
+                                    @RequestParam(value = "version", required = false) String version) {
         String query = q == null ? "" : q.trim();
         if (!validQuery(query)) {
             return invalidQuery();
@@ -88,7 +93,10 @@ public class SearchController {
         }
 
         try {
-            var results = ranker.orElseThrow().rank(query);
+            Ranker service = ranker.orElseThrow();
+            var results = "1.2".equals(version)
+                    ? service.rankV12(query, System.nanoTime() + searchTimeoutNanos)
+                    : service.rank(query);
             searchHistory.record(query);
             return ResponseEntity.ok(results);
         } catch (Ranker.UpstreamFailure failure) {

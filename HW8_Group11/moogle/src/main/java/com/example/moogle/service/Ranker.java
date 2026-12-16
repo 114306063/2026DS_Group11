@@ -5,6 +5,7 @@ import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
 import com.example.moogle.model.PageRelevance;
 import com.example.moogle.model.QueryPlan;
+import com.example.moogle.model.RankedSearchResult;
 import com.example.moogle.model.SearchCandidate;
 import com.example.moogle.model.SearchResult;
 import com.example.moogle.model.SiteScore;
@@ -32,6 +33,8 @@ public class Ranker {
     private final WebCrawler crawler;
     private final SiteRanker siteRanker;
     private final TagService tagService;
+    private final RelevancePrototype relevance = new RelevancePrototype();
+    private final FallbackScoringPrototype fallback = new FallbackScoringPrototype();
 
     public Ranker(TavilySearchService search, KeywordService keywords, WebCrawler crawler,
                   SiteRanker siteRanker, TagService tagService) {
@@ -59,6 +62,17 @@ public class Ranker {
                 .map(candidate -> score(candidate, queryKeywords, deadline))
                 .sorted(RESULT_ORDER)
                 .toList();
+    }
+
+    public List<RankedSearchResult> rankV12(String originalQuery, long deadlineNanos) {
+        QueryPlan plan = keywords.planQuery(originalQuery);
+        var rankingKeywords = keywords.getRankingKeywords(plan.originalQuery());
+        var legacyKeywords = keywords.getKeywords(plan.originalQuery());
+        return rankV12(plan, deadlineNanos,
+                page -> relevance.scorePage(page, legacyKeywords, rankingKeywords,
+                        RelevancePrototype.Policy.CONTRACT_V12),
+                candidate -> fallback.scoreSummary(candidate.title(), candidate.description(), rankingKeywords))
+                .results();
     }
 
     RankedSearchCoordinator.Outcome rankV12(
