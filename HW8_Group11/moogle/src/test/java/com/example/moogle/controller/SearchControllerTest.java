@@ -1,5 +1,7 @@
 package com.example.moogle.controller;
 
+import com.example.moogle.SearchSettings;
+import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
 import com.example.moogle.model.SearchCandidate;
@@ -12,7 +14,9 @@ import com.example.moogle.service.TagService;
 import com.example.moogle.service.SiteRanker;
 import com.example.moogle.service.TavilySearchService;
 import com.example.moogle.service.WebCrawler;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -21,8 +25,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -178,9 +186,59 @@ class SearchControllerTest {
                 .andExpect(jsonPath("$.related.length()").value(4));
     }
 
+    @Test
+    void exposesV12OnlyWhenRequestedAndUsesOriginalTermsForBothScoreSources() throws Exception {
+        var actualKeywords = new KeywordService();
+        var controller = new SearchController(search, Optional.of(actualKeywords), Optional.of(crawler),
+                Optional.of(site), tags, history, settings(), true, "test-only");
+        var v12 = MockMvcBuilders.standaloneSetup(controller).build();
+        var web = new SearchCandidate("Queen", "https://genius.com/queen", "Queen", 1);
+        var summary = new SearchCandidate("Queen", "https://spotify.com/queen", "", 2);
+        var original = new SearchCandidate("music band", "https://example.com/other", "", 3);
+        var zero = new SearchCandidate("Queen", "https://example.com/zero", "Queen", 4);
+        var rows = List.of(web, summary, original, zero);
+        var root = new WebNode(new WebPage(web.url(), "Queen", "", List.of()), List.of());
+        var zeroRoot = new WebNode(new WebPage(zero.url(), "", "", List.of()), List.of());
+        var batch = new CrawlBatch(List.of(new CrawlResult(root, false), new CrawlResult(null, true),
+                new CrawlResult(null, true), new CrawlResult(zeroRoot, true)), false, false);
+        when(search.searchCandidates(eq("Queen music band"), anyLong())).thenReturn(rows);
+        when(crawler.crawlCandidates(eq(rows), anyLong())).thenReturn(batch);
+
+        var response = v12.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].rankSource").value("WEB"))
+                .andExpect(jsonPath("$[0].keywordMatched").value(true))
+                .andExpect(jsonPath("$[1].rankSource").value("SUMMARY"))
+                .andExpect(jsonPath("$[1].siteScore").isEmpty())
+                .andExpect(jsonPath("$[1].tags[0]").value("串流平台"))
+                .andExpect(jsonPath("$[2].rankSource").value("WEB"))
+                .andExpect(jsonPath("$[2].rankScore").value(0.0))
+                .andExpect(jsonPath("$[2].partial").value(true))
+                .andExpect(jsonPath("$[3].rankSource").value("ORIGINAL"))
+                .andExpect(jsonPath("$[3].rankScore").isEmpty())
+                .andReturn();
+        String json = response.getResponse().getContentAsString();
+        Number webScore = JsonPath.read(json, "$[0].rankScore");
+        Number fallbackScore = JsonPath.read(json, "$[1].fallbackScore");
+        assertThat(fallbackScore.doubleValue()).isEqualTo(webScore.doubleValue() * 0.75);
+        var deadline = ArgumentCaptor.forClass(Long.class);
+        verify(search).searchCandidates(eq("Queen music band"), deadline.capture());
+        verify(crawler).crawlCandidates(rows, deadline.getValue());
+        assertThat(history.suggestions("Que", 8)).containsExactly("Queen");
+
+        when(search.searchCandidates("Queen")).thenReturn(List.of());
+        v12.perform(get(RANKED).param("q", "Queen")).andExpect(status().isOk())
+                .andExpect(content().json("[]"));
+        verify(search).searchCandidates("Queen");
+    }
+
+    private static SearchSettings settings() {
+        return new SearchSettings(30000, new SearchSettings.Crawl(3, 8, 32), new SearchSettings.Cache(100, 600));
+    }
+
     private MockMvc mvc(boolean enabled, String apiKey, Optional<WebCrawler> webCrawler) {
         var controller = new SearchController(search, Optional.of(keywords), webCrawler,
-                Optional.of(site), tags, history, enabled, apiKey);
+                Optional.of(site), tags, history, settings(), enabled, apiKey);
         return MockMvcBuilders.standaloneSetup(controller).build();
     }
 
