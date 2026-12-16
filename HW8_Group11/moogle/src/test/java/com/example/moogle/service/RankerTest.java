@@ -65,13 +65,15 @@ class RankerTest {
         var empty = new QueryPlan("empty", "empty");
         var failure = new QueryPlan("failure", "failure");
         when(search.searchCandidates(empty.searchQuery(), 123L)).thenReturn(List.of());
-        when(search.searchCandidates(failure.searchQuery(), 123L)).thenThrow(new IllegalStateException());
+        when(search.searchCandidates(failure.searchQuery(), 123L)).thenThrow(
+                new TavilySearchService.SearchFailure(HttpStatus.GATEWAY_TIMEOUT));
 
         var result = ranker.rankV12(empty, 123L, page -> null, item -> Optional.empty());
         assertThat(result.results()).isEmpty();
         assertThat(result.crawlBatch()).isEqualTo(new CrawlBatch(List.of(), false, false));
         assertThatThrownBy(() -> ranker.rankV12(failure, 123L, page -> null, item -> Optional.empty()))
-                .isInstanceOf(Ranker.UpstreamFailure.class);
+                .isInstanceOfSatisfying(Ranker.UpstreamFailure.class,
+                        error -> assertThat(error.status()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT));
         verifyNoInteractions(crawler, tagService, siteRanker);
     }
 
