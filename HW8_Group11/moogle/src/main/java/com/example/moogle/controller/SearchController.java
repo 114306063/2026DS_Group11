@@ -83,14 +83,14 @@ public class SearchController {
     public ResponseEntity<?> ranked(@RequestParam(value = "q", required = false) String q,
                                     @RequestParam(value = "version", required = false) String version, HttpServletRequest request) {
         String query = q == null ? "" : q.trim();
-        if (!validQuery(query)) {
-            return invalidQuery();
-        }
-        if (!tavilyConfigured || ranker.isEmpty()) {
-            return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
-        }
-
         try {
+            if (!validQuery(query)) {
+                return invalidQuery();
+            }
+            if (!tavilyConfigured || ranker.isEmpty()) {
+                return error(HttpStatus.SERVICE_UNAVAILABLE, "SEARCH_UNAVAILABLE", "排名搜尋目前無法使用。");
+            }
+
             Ranker service = ranker.orElseThrow();
             if ("1.2".equals(version)) {
                 return ResponseEntity.ok(service.rankV12(query,
@@ -109,6 +109,8 @@ public class SearchController {
             return error(HttpStatus.BAD_GATEWAY, "SEARCH_FAILED", "搜尋失敗，請稍後再試。");
         } catch (RuntimeException failure) {
             return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "搜尋失敗，請稍後再試。");
+        } finally {
+            if ("1.2".equals(version)) RankedSearchCompletionFilter.responseReady(request);
         }
     }
 

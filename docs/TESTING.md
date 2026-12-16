@@ -269,3 +269,10 @@ v1.2 離線路徑由 `QueryPlan.searchQuery` 呼叫 Tavily，與批次爬取共�
 - HTTP 測試涵蓋依序命中、逾時後重試、空結果、部分結果、期限或容量限制時不快取。固定時鐘測試涵蓋 TTL 與版本隔離，訂閱者取消及共享工作完成由協調器測試涵蓋。
 - 正式接線以容器共用 Ranker 內的 Coordinator 處理 v1.2，排名版本和 CONTRACT_V12 修訂版加摘要折扣參與快取鍵。同步請求由現有 servlet 工作執行緒執行，爬蟲仍用 A 的池。瀏覽器中止 fetch 時，容器可能直到寫回回應才知道連線已關閉。可觀察的寫出錯誤不計歷史，共用工作仍可服務其他等待者。
 - 用 ranked_cache_miss、ranked_inflight_join、ranked_tavily_call、ranked_cache_store、ranked_cache_skip、ranked_work_finished 及 workId 關聯共用工作。ranked_cache_hit 表示已使用快取。事件保留工作耗時及拒絕旗標，省略原始查詢和金鑰。
+
+## v1.2 最終操作與分段計時回歸
+
+- 無頭 Edge 用固定回應比較修改前後，通過 WEB／SUMMARY／ORIGINAL、排名相關度 0、負分與兩位小數、原始網站與子頁分、七種篩選及結果數、不重排／不重送 API、無符合提示、新搜尋重設、等待秒數與取消、快速完成、舊回應保護、HTTP 400／500／502／503／504、空結果、桌面／320／480、鍵盤焦點與不可信內容。另驗證 v1.1 卡片依舊顯示網站總分。
+- MockMvc 用相同查詢連送兩次。第一次記錄 QueryPlan 0.074 ms、Tavily 替身 0.329 ms、批次爬取替身 0.143 ms、評分 1.278 ms、排序與組裝 1.855 ms、序列化與寫出 12 ms、HTTP 全程 21 ms。第二次確認 HIT，HTTP 全程 1 ms，上游總呼叫一次。這是固定輸入的計時機制驗證，真人瓶頸仍須用新事件重測。
+- 隔離目錄 Maven Wrapper clean package 通過 271 項測試，驗證 JAR 內兩份 CSV、application.properties 與 index.html。無頭 Edge 的手機尺寸為模擬。
+- 首頁切換另開 PR。顯式試用入口維持 /?ranked=1&version=1.2，回退使用 /?ranked=1 或現有未排名入口。切換前需完成跨模組必要 P0、真人分段與快取效能驗收，以及相關性人工複核。

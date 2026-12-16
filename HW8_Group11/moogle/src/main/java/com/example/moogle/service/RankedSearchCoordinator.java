@@ -50,7 +50,7 @@ final class RankedSearchCoordinator {
         synchronized (inFlight) {
             var cached = cache.get(key);
             if (cached.isPresent()) {
-                LOG.info("ranked_cache_hit");
+                LOG.atInfo().addKeyValue("requestId", MDC.get("rankedRequestId")).log("ranked_cache_hit");
                 subscriber.response.complete(cached.get());
                 return subscriber;
             }
@@ -61,7 +61,8 @@ final class RankedSearchCoordinator {
                 work = new Work(UUID.randomUUID(), startedAt, startedAt + deadlineNanos, new CompletableFuture<>());
                 inFlight.put(key, work);
             } else {
-                LOG.atInfo().addKeyValue("workId", work.id()).log("ranked_inflight_join");
+                LOG.atInfo().addKeyValue("workId", work.id())
+                        .addKeyValue("requestId", MDC.get("rankedRequestId")).log("ranked_inflight_join");
             }
         }
 
@@ -73,7 +74,8 @@ final class RankedSearchCoordinator {
             }
         });
         if (leader) {
-            LOG.atInfo().addKeyValue("workId", work.id()).log("ranked_cache_miss");
+            LOG.atInfo().addKeyValue("workId", work.id())
+                    .addKeyValue("requestId", MDC.get("rankedRequestId")).log("ranked_cache_miss");
             start(key, work, startWork);
         }
         return subscriber;

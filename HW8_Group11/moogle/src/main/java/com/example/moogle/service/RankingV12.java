@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class RankingV12 {
 
@@ -34,8 +35,12 @@ final class RankingV12 {
             List<SearchCandidate> candidates, CrawlBatch crawlBatch, SiteRanker siteRanker, TagService tagService,
             Function<WebPage, PageRelevance> scorePage,
             Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
-        var ranked = rank(candidates, crawlBatch, root -> siteRanker.scoreRankedTree(root, scorePage), scoreSummary);
-        return toResponse(ranked.stream().map(result -> {
+        long started = System.nanoTime();
+        long[] scoringNanos = {0};
+        var ranked = rank(candidates, crawlBatch,
+                root -> measureScoring(scoringNanos, () -> siteRanker.scoreRankedTree(root, scorePage)),
+                candidate -> measureScoring(scoringNanos, () -> scoreSummary.apply(candidate)));
+        var response = toResponse(ranked.stream().map(result -> {
             var search = result.candidate();
             var tags = tagService.getRankedTags(search.url(), search.scored(), search.partial(), search.subPages());
             var tagged = new SearchResult(search.title(), search.url(), search.description(), search.originalRank(),
@@ -43,6 +48,18 @@ final class RankingV12 {
             return new Result(tagged, result.rankSource(), result.rankScore(), result.fallbackScore(),
                     result.keywordMatched());
         }).toList());
+        Ranker.logStage("scoring", scoringNanos[0]);
+        Ranker.logStage("sort_and_assemble", System.nanoTime() - started - scoringNanos[0]);
+        return response;
+    }
+
+    private static <T> T measureScoring(long[] elapsed, Supplier<T> score) {
+        long started = System.nanoTime();
+        try {
+            return score.get();
+        } finally {
+            elapsed[0] += System.nanoTime() - started;
+        }
     }
 
     static List<Result> rank(List<SearchCandidate> candidates, CrawlBatch crawlBatch,

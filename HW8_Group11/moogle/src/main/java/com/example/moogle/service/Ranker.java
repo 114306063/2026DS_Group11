@@ -21,6 +21,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 import java.util.function.Function;
 
 import org.slf4j.Logger;
@@ -80,7 +81,7 @@ public class Ranker {
     }
 
     public List<RankedSearchResult> rankV12(String originalQuery, Consumer<IntConsumer> registerCompletion) {
-        QueryPlan plan = keywords.planQuery(originalQuery);
+        QueryPlan plan = timed("query_plan", () -> keywords.planQuery(originalQuery));
         var subscription = coordinator.submit(plan, "1.2", SCORING_VERSION,
                 deadline -> CompletableFuture.completedFuture(rankV12(plan, deadline)));
         try {
@@ -121,7 +122,7 @@ public class Ranker {
         List<SearchCandidate> candidates;
         try {
             LOG.atInfo().addKeyValue("workId", MDC.get("rankedWorkId")).log("ranked_tavily_call");
-            candidates = search.searchCandidates(plan.searchQuery(), deadlineNanos);
+            candidates = timed("tavily", () -> search.searchCandidates(plan.searchQuery(), deadlineNanos));
         } catch (RuntimeException exception) {
             throw new UpstreamFailure(exception);
         }
@@ -129,10 +130,25 @@ public class Ranker {
             return new RankedSearchCoordinator.Outcome(List.of(), new CrawlBatch(List.of(), false, false));
         }
 
-        CrawlBatch batch = crawler.crawlCandidates(candidates, deadlineNanos);
+        CrawlBatch batch = timed("crawl", () -> crawler.crawlCandidates(candidates, deadlineNanos));
         var results = RankingV12.rankWithSiteServices(candidates, batch, siteRanker, tagService,
                 scorePage, scoreSummary);
         return new RankedSearchCoordinator.Outcome(results, batch);
+    }
+
+    private static <T> T timed(String stage, Supplier<T> operation) {
+        long started = System.nanoTime();
+        try {
+            return operation.get();
+        } finally {
+            logStage(stage, System.nanoTime() - started);
+        }
+    }
+
+    static void logStage(String stage, long elapsedNanos) {
+        LOG.atInfo().addKeyValue("stage", stage).addKeyValue("workId", MDC.get("rankedWorkId"))
+                .addKeyValue("requestId", MDC.get("rankedRequestId"))
+                .addKeyValue("elapsedMicros", TimeUnit.NANOSECONDS.toMicros(elapsedNanos)).log("ranked_stage");
     }
 
     private SearchResult score(SearchCandidate candidate, List<Keyword> queryKeywords, long deadline) {

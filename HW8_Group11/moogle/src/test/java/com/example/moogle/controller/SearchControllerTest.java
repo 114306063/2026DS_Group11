@@ -19,6 +19,9 @@ import com.example.moogle.service.TavilySearchService;
 import com.example.moogle.service.WebCrawler;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.springframework.test.web.servlet.MockMvc;
@@ -351,6 +354,28 @@ class SearchControllerTest {
                     .andExpect(jsonPath("$[0].partial").value(true));
         }
         verify(search, times(3)).searchCandidates(eq("Queen music band"), anyLong());
+    }
+
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void logsHttpTimingAndStagesWithoutLoggingQueryAndSkipsWorkOnCacheHit(CapturedOutput output) throws Exception {
+        var actualKeywords = new KeywordService();
+        var controller = new SearchController(search, Optional.of(actualKeywords), Optional.of(crawler),
+                Optional.of(site), tags, history, settings(), true, "test-only");
+        var v12 = MockMvcBuilders.standaloneSetup(controller).addFilters(new RankedSearchCompletionFilter()).build();
+        String term = "TimingSecretProbe";
+        var rows = List.of(new SearchCandidate(term, "https://example.com/result", "", 1));
+        when(search.searchCandidates(eq(term), anyLong())).thenReturn(rows);
+        when(crawler.crawlCandidates(eq(rows), anyLong()))
+                .thenReturn(new CrawlBatch(List.of(new CrawlResult(null, true)), false, false));
+        for (int i = 0; i < 2; i++) {
+            v12.perform(get(RANKED).param("q", term).param("version", "1.2")).andExpect(status().isOk());
+        }
+        assertThat(output.getAll()).contains("query_plan", "tavily", "crawl", "scoring", "sort_and_assemble",
+                "ranked_cache_miss", "ranked_cache_hit", "ranked_work_finished", "ranked_http_finished",
+                "serializeAndWriteMs", "requestId", "workId").doesNotContain(term);
+        verify(search).searchCandidates(eq(term), anyLong());
     }
 
 

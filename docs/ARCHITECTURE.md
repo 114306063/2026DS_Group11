@@ -38,3 +38,7 @@ E 將驗證後的原始查詢交給 B，將計畫中的擴展字串交給 A。A 
 | E | 共用 model、Ranker、Controller、快取與請求合併、pom、設定、靜態 UI、共同文件與整合驗收。 |
 
 Maven 以專案相對路徑 `../../data` 將根目錄的 `data/music_keywords.csv` 和 `data/music_sites.csv` 納入 classpath `data/`，保留 `src/main/resources`。KeywordService 和 TagService 各自讀取自己的 UTF-8 CSV。A 的抓取限制與 C 的公式常數各由所屬模組集中管理。E 管理跨模組的設定與版本。詳見 [介面契約](INTERFACE.md) 及 [平行開發](PARALLEL_DEVELOPMENT.md)。
+
+### v1.2 搜尋分段診斷
+
+現有 HTTP 完成 Filter 使用不透明 requestId 計算端到端時間，從 Controller 備妥回應到 Filter 寫出回應的區間為 serializeAndWriteMs。Coordinator 的 HIT／MISS／JOIN 事件使用 requestId，工作使用既有 workId。Ranker 記錄 QueryPlan、Tavily、批次爬取。RankingV12 累計正式網站樹及摘要評分時間，其餘為排序與組裝。共用工作與各 HTTP 請求各有耗時。計時使用單調時鐘，日誌省略查詢和憑證。
