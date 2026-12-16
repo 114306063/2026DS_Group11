@@ -1,5 +1,6 @@
 package com.example.moogle.service;
 
+import com.example.moogle.SearchSettings;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
@@ -15,12 +16,18 @@ import com.example.moogle.model.WebPage;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.function.Function;
 
 import org.springframework.http.HttpStatus;
 
 public class Ranker {
+
+    private static final String SCORING_VERSION = "CONTRACT_V12";
 
     private static final Comparator<SearchResult> RESULT_ORDER = Comparator
             .comparing(SearchResult::scored).reversed()
@@ -33,16 +40,18 @@ public class Ranker {
     private final WebCrawler crawler;
     private final SiteRanker siteRanker;
     private final TagService tagService;
+    private final RankedSearchCoordinator coordinator;
     private final RelevancePrototype relevance = new RelevancePrototype();
     private final FallbackScoringPrototype fallback = new FallbackScoringPrototype();
 
     public Ranker(TavilySearchService search, KeywordService keywords, WebCrawler crawler,
-                  SiteRanker siteRanker, TagService tagService) {
+                  SiteRanker siteRanker, TagService tagService, SearchSettings settings, SearchHistoryService history) {
         this.search = search;
         this.keywords = keywords;
         this.crawler = crawler;
         this.siteRanker = siteRanker;
         this.tagService = tagService;
+        this.coordinator = new RankedSearchCoordinator(settings, history, System::nanoTime);
     }
 
     public List<SearchResult> rank(String query) {
@@ -64,15 +73,36 @@ public class Ranker {
                 .toList();
     }
 
-    public List<RankedSearchResult> rankV12(String originalQuery, long deadlineNanos) {
+    public List<RankedSearchResult> rankV12(String originalQuery, Consumer<IntConsumer> registerCompletion) {
         QueryPlan plan = keywords.planQuery(originalQuery);
+        var subscription = coordinator.submit(plan, "1.2", SCORING_VERSION,
+                deadline -> CompletableFuture.completedFuture(rankV12(plan, deadline)));
+        try {
+            var results = subscription.response().toCompletableFuture().get();
+            registerCompletion.accept(subscription::completeHttpRequest);
+            return results;
+        } catch (InterruptedException failure) {
+            subscription.cancel();
+            Thread.currentThread().interrupt();
+            throw new UpstreamFailure(failure);
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            if (failure.getCause() instanceof Error cause) {
+                throw cause;
+            }
+            throw new IllegalStateException("Ranked search failed", failure.getCause());
+        }
+    }
+
+    private RankedSearchCoordinator.Outcome rankV12(QueryPlan plan, long deadlineNanos) {
         var rankingKeywords = keywords.getRankingKeywords(plan.originalQuery());
         var legacyKeywords = keywords.getKeywords(plan.originalQuery());
         return rankV12(plan, deadlineNanos,
                 page -> relevance.scorePage(page, legacyKeywords, rankingKeywords,
                         RelevancePrototype.Policy.CONTRACT_V12),
-                candidate -> fallback.scoreSummary(candidate.title(), candidate.description(), rankingKeywords))
-                .results();
+                candidate -> fallback.scoreSummary(candidate.title(), candidate.description(), rankingKeywords));
     }
 
     RankedSearchCoordinator.Outcome rankV12(

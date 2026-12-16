@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -191,7 +192,7 @@ class SearchControllerTest {
         var actualKeywords = new KeywordService();
         var controller = new SearchController(search, Optional.of(actualKeywords), Optional.of(crawler),
                 Optional.of(site), tags, history, settings(), true, "test-only");
-        var v12 = MockMvcBuilders.standaloneSetup(controller).build();
+        var v12 = MockMvcBuilders.standaloneSetup(controller).addFilters(new RankedSearchCompletionFilter()).build();
         var web = new SearchCandidate("Queen", "https://genius.com/queen", "Queen", 1);
         var summary = new SearchCandidate("Queen", "https://spotify.com/queen", "", 2);
         var original = new SearchCandidate("music band", "https://example.com/other", "", 3);
@@ -222,7 +223,9 @@ class SearchControllerTest {
         Number fallbackScore = JsonPath.read(json, "$[1].fallbackScore");
         assertThat(fallbackScore.doubleValue()).isEqualTo(webScore.doubleValue() * 0.75);
         var deadline = ArgumentCaptor.forClass(Long.class);
-        verify(search).searchCandidates(eq("Queen music band"), deadline.capture());
+        v12.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                .andExpect(status().isOk()).andExpect(content().json(json));
+        verify(search, times(1)).searchCandidates(eq("Queen music band"), deadline.capture());
         verify(crawler).crawlCandidates(rows, deadline.getValue());
         assertThat(history.suggestions("Que", 8)).containsExactly("Queen");
 
@@ -232,6 +235,28 @@ class SearchControllerTest {
         verify(search).searchCandidates("Queen");
     }
 
+    @Test
+    void retriesAV12TimeoutAndCachesTheSubsequentEmptySuccess() throws Exception {
+        var controller = new SearchController(search, Optional.of(new KeywordService()), Optional.of(crawler),
+                Optional.of(site), tags, history, settings(), true, "test-only");
+        var v12 = MockMvcBuilders.standaloneSetup(controller).addFilters(new RankedSearchCompletionFilter()).build();
+        when(search.searchCandidates(eq("Queen music band"), anyLong()))
+                .thenThrow(new IllegalStateException(new SocketTimeoutException()))
+                .thenReturn(List.of());
+
+        v12.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                .andExpect(status().isGatewayTimeout());
+        assertThat(history.suggestions("Que", 8)).isEmpty();
+        for (int i = 0; i < 2; i++) {
+            v12.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                    .andExpect(status().isOk()).andExpect(content().json("[]"));
+        }
+        verify(search, times(2)).searchCandidates(eq("Queen music band"), anyLong());
+        verifyNoInteractions(crawler);
+        assertThat(history.suggestions("Que", 8)).containsExactly("Queen");
+    }
+
+
     private static SearchSettings settings() {
         return new SearchSettings(30000, new SearchSettings.Crawl(3, 8, 32), new SearchSettings.Cache(100, 600));
     }
@@ -239,7 +264,7 @@ class SearchControllerTest {
     private MockMvc mvc(boolean enabled, String apiKey, Optional<WebCrawler> webCrawler) {
         var controller = new SearchController(search, Optional.of(keywords), webCrawler,
                 Optional.of(site), tags, history, settings(), enabled, apiKey);
-        return MockMvcBuilders.standaloneSetup(controller).build();
+        return MockMvcBuilders.standaloneSetup(controller).addFilters(new RankedSearchCompletionFilter()).build();
     }
 
     private static SearchCandidate candidate(String host, int rank) {
