@@ -152,9 +152,8 @@
   }
   [hidden] { display: none !important; }
   .search-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-  #resultControls { margin: 12px 0; }
-  #resultControls p { margin: 6px 0; }
-  #resultFilter { max-width: 100%; font: inherit; border: 1px solid #767676; border-radius: 8px; padding: 7px; }
+  #resultSummary { margin: 12px 0; }
+  #resultSummary p { margin: 6px 0; }
   .ranking-score { font-weight: 700; }
 </style>
 <link rel="stylesheet" href="/ai-overview.css">
@@ -185,17 +184,14 @@
     <button type="button" id="cancelSearch" class="chip">取消搜尋</button>
   </div>
   <button type="button" id="retrySearch" class="chip" hidden>重試</button>
-  <div id="resultControls" hidden>
-    <p id="resultStats" class="host"></p>
-    <p class="host">排名相關度用於排序。原始網站總分來自網站及子頁的評分。</p>
-    <label class="search-tools">篩選結果
-      <select id="resultFilter" aria-controls="results"></select>
-    </label>
-    <p id="filterStatus" class="host" role="status"></p>
-  </div>
   <div id="aiOverview"></div>
   <div id="results"></div>
+  <div id="dynamicKeywords" class="suggestions" hidden></div>
   <div id="suggestions" class="suggestions"></div>
+  <div id="resultSummary" hidden>
+    <p id="resultStats" class="host"></p>
+    <p class="host">排名相關度用於排序。原始網站總分來自網站及子頁的評分。</p>
+  </div>
 </div>
 
 <script src="/ai-overview.js"></script>
@@ -205,6 +201,7 @@
   const resultsBox = document.getElementById('results');
   const aiOverviewBox = document.getElementById('aiOverview');
   const suggestionsBox = document.getElementById('suggestions');
+  const dynamicKeywordsBox = document.getElementById('dynamicKeywords');
   const pageParams = new URLSearchParams(location.search);
   const ranked = pageParams.get('ranked') === '1';
   const previewV12 = ranked && pageParams.get('version') === '1.2';
@@ -215,17 +212,8 @@
   const waiting = document.getElementById('waiting');
   const elapsed = document.getElementById('elapsed');
   const retry = document.getElementById('retrySearch');
-  const resultControls = document.getElementById('resultControls');
-  const resultFilter = document.getElementById('resultFilter');
-  const filterStatus = document.getElementById('filterStatus');
+  const resultSummary = document.getElementById('resultSummary');
   const queryInput = document.getElementById('query');
-  const filters = [
-    ['全部', () => true],
-    ...['歌詞網站', '串流平台', '音樂百科'].map(tag => [tag, result => (result.tags || []).includes(tag)]),
-    ['正式網頁評分', result => result.rankSource === 'WEB'],
-    ['摘要備援', result => result.rankSource === 'SUMMARY'],
-    ['未評分', result => result.rankSource === 'ORIGINAL']
-  ];
   const errorMessages = {
     400: '查詢格式不符，請修改關鍵字後再搜尋。',
     500: '搜尋服務發生錯誤，請稍後重試。',
@@ -233,31 +221,20 @@
     503: '搜尋服務暫時無法使用，請稍後重試。',
     504: '搜尋逾時，請重試或換個關鍵字。'
   };
-  let currentResults = [];
   let retryQuery;
 
-  function renderFilteredResults() {
-    const [, matches] = filters[Number(resultFilter.value)];
-    const cards = currentResults.flatMap((result, index) => matches(result) ? [renderTrack(result, index)] : []);
-    resultsBox.replaceChildren(...cards);
-    filterStatus.textContent = cards.length ? '' : '沒有符合此篩選的結果，可以選擇「全部」。';
-  }
-
   function showResults(results, duration) {
-    if (!previewV12 || !results.length) {
-      resultsBox.replaceChildren(...results.map(renderTrack));
-      return;
-    }
-    currentResults = results;
-    const counts = filters.map(([, matches]) => results.filter(matches).length);
-    resultFilter.replaceChildren(...filters.map(([label], index) => new Option(label + '（' + counts[index] + '）', index)));
-    document.getElementById('resultStats').textContent = results.length + ' 筆 · 正式 ' + counts[4] + ' · 摘要備援 '
-      + counts[5] + ' · 未評分 ' + counts[6] + ' · 耗時 ' + scoreFormat.format(duration / 1000) + ' 秒';
-    resultControls.hidden = false;
-    renderFilteredResults();
+    resultsBox.replaceChildren(...results.map(renderTrack));
+    if (!previewV12 || !results.length) return;
+
+    const labels = [['WEB', '正式'], ['SUMMARY', '摘要備援'], ['ORIGINAL', '未評分']];
+    const counts = labels.map(([source, label]) =>
+      label + ' ' + results.filter(result => result.rankSource === source).length);
+    document.getElementById('resultStats').textContent = results.length + ' 筆 · ' + counts.join(' · ')
+      + ' · 耗時 ' + scoreFormat.format(duration / 1000) + ' 秒';
+    resultSummary.hidden = false;
   }
 
-  resultFilter.addEventListener('change', renderFilteredResults);
   retry.addEventListener('click', () => {
     queryInput.focus();
     doSearch(retryQuery);
@@ -459,36 +436,73 @@
     return Object.entries(data).map(([title, url]) => ({ title, url }));
   }
 
-  async function showSuggestions(query, request, signal) {
+  function keywordKey(term) {
+    return term.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  }
+
+  function distinctTerms(terms, limit, budget) {
+    const visible = [];
+    for (const term of terms) {
+      if (visible.length >= limit || budget.remaining === 0) break;
+      const key = keywordKey(term);
+      if (!key || budget.seen.has(key)) continue;
+      budget.seen.add(key);
+      visible.push(term);
+      budget.remaining--;
+    }
+    return visible;
+  }
+
+  function appendSuggestionGroup(container, label, terms) {
+    if (!terms.length) return;
+    const group = document.createElement('div');
+    group.className = 'suggestion-group';
+    addText(group, 'host', label);
+    for (const term of terms) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip';
+      button.textContent = term;
+      button.addEventListener('click', () => {
+        queryInput.value = term;
+        queryInput.focus();
+        doSearch(term);
+      });
+      group.appendChild(button);
+    }
+    container.appendChild(group);
+  }
+
+  function showDynamicKeywords(header, budget) {
+    if (!header || header.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(header)) return;
+    try {
+      const bytes = Uint8Array.from(atob(header.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+      const terms = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (!Array.isArray(terms) || terms.length > 8
+          || !terms.every(term => typeof term === 'string' && term.trim())) return;
+      appendSuggestionGroup(dynamicKeywordsBox, '相關關鍵字', distinctTerms(terms, 6, budget));
+      dynamicKeywordsBox.hidden = !dynamicKeywordsBox.childElementCount;
+    } catch {
+      // A missing or invalid optional header must not affect the results.
+    }
+  }
+
+
+  async function showSuggestions(query, request, signal, budget) {
     try {
       const response = await fetch('/api/search/suggestions?q=' + encodeURIComponent(query), { signal });
       if (!response.ok) return;
       const data = await response.json();
       if (signal.aborted || request !== latestRequest || !data) return;
-      const groups = [['近期熱門搜尋', data.history], ['相關搜尋', data.related]];
-      let remaining = 8;
-      for (const [label, terms] of groups) {
-        if (!Array.isArray(terms) || !terms.every(term => typeof term === 'string')) continue;
-        const visible = terms.slice(0, remaining);
-        remaining -= visible.length;
-        if (!visible.length) continue;
-        const group = document.createElement('div');
-        group.className = 'suggestion-group';
-        addText(group, 'host', label);
-        for (const term of visible) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'chip';
-          button.textContent = term;
-          button.addEventListener('click', () => {
-            const input = document.getElementById('query');
-            input.value = term;
-            input.focus();
-            doSearch(term);
-          });
-          group.appendChild(button);
-        }
-        suggestionsBox.appendChild(group);
+      const history = Array.isArray(data.history) ? data.history.filter(term => typeof term === 'string') : [];
+      const related = Array.isArray(data.related) ? data.related.filter(term => typeof term === 'string') : [];
+      const popular = distinctTerms(history, previewV12 ? 2 : 8, budget);
+      const suffixes = distinctTerms(related, 8, budget);
+      if (previewV12) {
+        appendSuggestionGroup(suggestionsBox, '你可能還想搜...', [...popular, ...suffixes]);
+      } else {
+        appendSuggestionGroup(suggestionsBox, '近期熱門搜尋', popular);
+        appendSuggestionGroup(suggestionsBox, '相關搜尋', suffixes);
       }
     } catch {
       // Suggestions may be unavailable while the ranked results are still usable.
@@ -503,14 +517,15 @@
     activeSearch = new AbortController();
     const { signal } = activeSearch;
     const started = performance.now();
-    currentResults = [];
-    resultControls.hidden = true;
+    resultSummary.hidden = true;
     retry.hidden = true;
     waiting.hidden = true;
     record.classList.remove('spin');
     statusBox.textContent = '';
     resultsBox.replaceChildren();
     suggestionsBox.replaceChildren();
+    dynamicKeywordsBox.replaceChildren();
+    dynamicKeywordsBox.hidden = true;
     resultsBox.setAttribute('aria-busy', String(Boolean(q)));
 
     let ticker;
@@ -551,7 +566,11 @@
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
       showResults(results, performance.now() - started);
       if (ranked && results.length) void window.MoogleAI?.start(response.headers.get('X-Moogle-AI-Search-Id'), aiOverviewBox);
-      if (ranked) void showSuggestions(q, request, signal);
+      if (ranked) {
+        const budget = { remaining: 8, seen: new Set([keywordKey(q)]) };
+        if (previewV12 && results.length) showDynamicKeywords(response.headers.get('X-Moogle-Related-Keywords'), budget);
+        void showSuggestions(q, request, signal, budget);
+      }
     } catch {
       if (signal.aborted || request !== latestRequest) return;
       statusBox.textContent = '搜尋失敗，請稍後重試。';

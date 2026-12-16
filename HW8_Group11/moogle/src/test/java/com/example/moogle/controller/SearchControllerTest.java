@@ -28,6 +28,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -376,6 +378,45 @@ class SearchControllerTest {
                 "ranked_cache_miss", "ranked_cache_hit", "ranked_work_finished", "ranked_http_finished",
                 "serializeAndWriteMs", "requestId", "workId").doesNotContain(term);
         verify(search).searchCandidates(eq(term), anyLong());
+    }
+
+
+    @Test
+    void v12RelatedHeaderUsesBResultsOnMissAndHitAndLeavesLegacyJsonAlone() throws Exception {
+        var actual = new KeywordService();
+        var controller = new SearchController(search, Optional.of(actual), Optional.of(crawler),
+                Optional.of(site), tags, history, settings(), true, "test-only");
+        var ranked = MockMvcBuilders.standaloneSetup(controller).addFilters(new RankedSearchCompletionFilter()).build();
+        var rows = List.of(new SearchCandidate("Freddie Mercury", "https://example.com/profile",
+                "《晴天》 Freddie Mercury recorded Bohemian Rhapsody.", 1));
+        when(search.searchCandidates(eq("Queen music band"), anyLong())).thenReturn(rows);
+        when(crawler.crawlCandidates(eq(rows), anyLong()))
+                .thenReturn(new CrawlBatch(List.of(new CrawlResult(null, true)), false, false));
+
+        var first = ranked.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].rankSource").value("ORIGINAL"))
+                .andReturn().getResponse();
+        String encoded = first.getHeader("X-Moogle-Related-Keywords");
+        assertThat(encoded).matches("[A-Za-z0-9_-]+");
+        byte[] json = Base64.getUrlDecoder().decode(encoded);
+        assertThat(JsonPath.<List<String>>read(new String(json, StandardCharsets.UTF_8), "$"))
+                .contains("Freddie Mercury", "Bohemian Rhapsody").doesNotContain("Queen");
+
+        var hit = ranked.perform(get(RANKED).param("q", "Queen").param("version", "1.2"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(hit.getHeader("X-Moogle-Related-Keywords")).isEqualTo(encoded);
+        assertThat(hit.getContentAsString()).isEqualTo(first.getContentAsString());
+        verify(search).searchCandidates(eq("Queen music band"), anyLong());
+
+        when(search.searchCandidates("Queen")).thenReturn(rows);
+        var legacy = ranked.perform(get(RANKED).param("q", "Queen")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].rankSource").doesNotHaveJsonPath()).andReturn().getResponse();
+        assertThat(legacy.getHeader("X-Moogle-Related-Keywords")).isNull();
+
+        when(search.searchCandidates(eq("empty"), anyLong())).thenReturn(List.of());
+        var empty = ranked.perform(get(RANKED).param("q", "empty").param("version", "1.2"))
+                .andExpect(status().isOk()).andExpect(content().json("[]")).andReturn().getResponse();
+        assertThat(empty.getHeader("X-Moogle-Related-Keywords")).isNull();
     }
 
 

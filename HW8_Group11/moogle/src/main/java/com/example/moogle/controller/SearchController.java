@@ -2,6 +2,7 @@ package com.example.moogle.controller;
 
 import com.example.moogle.SearchSettings;
 import com.example.moogle.service.KeywordService;
+import com.example.moogle.service.RelatedKeywordService;
 import com.example.moogle.service.SearchHistoryService;
 import com.example.moogle.service.TagService;
 import com.example.moogle.service.Ranker;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.text.Normalizer;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +29,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
+import tools.jackson.databind.json.JsonMapper;
 
 @RestController
 public class SearchController {
@@ -38,6 +41,8 @@ public class SearchController {
     private final Optional<Ranker> ranker;
     private final boolean tavilyConfigured;
     private final SearchHistoryService searchHistory;
+    private final RelatedKeywordService relatedKeywords = new RelatedKeywordService();
+    private final JsonMapper keywordJson = JsonMapper.builder().build();
 
     public SearchController(TavilySearchService tavilySearchService,
                             Optional<KeywordService> keywords, Optional<WebCrawler> crawler,
@@ -93,8 +98,7 @@ public class SearchController {
 
             Ranker service = ranker.orElseThrow();
             if ("1.2".equals(version)) {
-                return ResponseEntity.ok(service.rankV12(query,
-                        completion -> RankedSearchCompletionFilter.onCompletion(request, completion)));
+                return rankedV12(service, query, request);
             }
             var results = service.rank(query);
             searchHistory.record(query);
@@ -113,6 +117,26 @@ public class SearchController {
             if ("1.2".equals(version)) RankedSearchCompletionFilter.responseReady(request);
         }
     }
+
+    private ResponseEntity<?> rankedV12(Ranker service, String query, HttpServletRequest request) {
+        var results = service.rankV12(query,
+                completion -> RankedSearchCompletionFilter.onCompletion(request, completion));
+        var response = ResponseEntity.ok();
+        if (!results.isEmpty()) {
+            try {
+                var terms = relatedKeywords.extract(query, results);
+                if (!terms.isEmpty()) {
+                    String encoded = Base64.getUrlEncoder().withoutPadding()
+                            .encodeToString(keywordJson.writeValueAsBytes(terms));
+                    response.header("X-Moogle-Related-Keywords", encoded);
+                }
+            } catch (RuntimeException ignored) {
+                // Recommendations are optional. Keep the ranked response available.
+            }
+        }
+        return response.body(results);
+    }
+
 
     private static boolean validQuery(String query) {
         return !query.isEmpty() && query.codePointCount(0, query.length()) <= 200 && !WHITESPACE.matcher(query).matches();
