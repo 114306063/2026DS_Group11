@@ -14,7 +14,7 @@ class AiOverviewServiceTest {
             new SearchInput("Album", "https://example.org/album", "A related album."));
     private static Map<String, Object> answer(Object... ids) {
         return Map.of("sections", List.of(Map.of("heading", "Music", "items", List.of(
-                Map.of("text", "A music recording.", "sourceIds", List.of(ids))))));
+                Map.of("text", "這是一份音樂錄音資料。", "sourceIds", List.of(ids))))));
     }
     @Test void validOutputUsesOnlyOriginalCitations() {
         var result = new AiOverviewService(ON, (q,s) -> answer(2,2)).summarize("song", INPUT);
@@ -68,7 +68,7 @@ class AiOverviewServiceTest {
         var service = new AiOverviewService(ON, (q,s) -> {
             calls.incrementAndGet();
             assertEquals(200,q.codePointCount(0,q.length()));
-            assertEquals(300,s.get(0).description().length());
+            assertEquals(360,s.get(0).description().length());
             return answer(1);
         });
         assertEquals(Status.SUCCESS, service.summarize("a".repeat(300), List.of(
@@ -104,14 +104,14 @@ class AiOverviewServiceTest {
         var rows = List.of(new SearchInput("A", "https://example.com/a", "Released in 2000."),
                 new SearchInput("B", "https://example.org/b", "Released in 2001."));
         var service = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(Map.of("heading", "Music",
-                "items", List.of(Map.of("text", "Released in 2001.", "sourceIds", List.of(1)))))));
+                "items", List.of(Map.of("text", "這張專輯於2001年發行。", "sourceIds", List.of(1)))))));
         assertEquals(Status.INVALID_RESPONSE, service.summarize("music", rows).status());
     }
     @Test void supportedYearSurvivesAndUnsupportedItemIsDropped() {
         var rows = List.of(new SearchInput("A", "https://example.com/a", "Released in 2000."));
         var service = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(Map.of("heading", "Music",
-                "items", List.of(Map.of("text", "Released in 2000.", "sourceIds", List.of(1)),
-                        Map.of("text", "Award in 2005.", "sourceIds", List.of(1)))))));
+                "items", List.of(Map.of("text", "這張專輯於2000年發行。", "sourceIds", List.of(1)),
+                        Map.of("text", "這位歌手於2005年獲獎。", "sourceIds", List.of(1)))))));
         var result = service.summarize("music", rows);
         assertEquals(Status.SUCCESS, result.status());
         assertEquals(1, result.sections().get(0).items().size());
@@ -119,5 +119,48 @@ class AiOverviewServiceTest {
     @Test void preservesWholeSentenceWhenClippingEvidence() {
         String first = "字".repeat(180) + "。";
         assertEquals(first, AiOverviewService.evidenceText(first + "後".repeat(300)));
+    }
+    @Test void englishOnlyOutputIsNotDisplayedOrCached() {
+        var calls = new AtomicInteger();
+        var service = new AiOverviewService(ON, (q,s) -> {
+            calls.incrementAndGet();
+            return Map.of("sections", List.of(Map.of("heading", "Music", "items", List.of(
+                    Map.of("text", "Taylor Swift is an American singer.", "sourceIds", List.of(1))))));
+        });
+        assertEquals(Status.INVALID_RESPONSE, service.summarize("Taylor Swift", INPUT).status());
+        assertEquals(Status.INVALID_RESPONSE, service.summarize("Taylor Swift", INPUT).status());
+        assertEquals(2, calls.get());
+    }
+    @Test void commonSimplifiedPhrasesAreNormalizedAndLatinNamesPreserved() {
+        var result = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(
+                Map.of("heading", "音乐", "items", List.of(Map.of("text",
+                        "Taylor Swift 是美国创作歌手，发行音乐专辑。", "sourceIds", List.of(1)))))))
+                .summarize("Taylor Swift", INPUT);
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals("Taylor Swift 是美國創作歌手，發行音樂專輯。", result.sections().get(0).items().get(0).text());
+    }
+    @Test void lowQualityIsExcludedEvenWhenNoAlternativeExists() {
+        assertTrue(AiOverviewService.selectSources(List.of(
+                new SearchInput("第七次作业", "https://example.org/a", "課堂內容"),
+                new SearchInput("短片", "https://www.douyin.com/a", "內容"))).isEmpty());
+    }
+    @Test void sourceSelectionSkipsSameHostAndIdenticalEvidence() {
+        var rows = List.of(new SearchInput("A", "https://en.wikipedia.org/wiki/A", "第一段音樂資料"),
+                new SearchInput("B", "https://zh.wikipedia.org/wiki/A", "第二段音樂資料"),
+                new SearchInput("C", "https://example.org/a", "第一段音樂資料。"),
+                new SearchInput("D", "https://music.example/a?track=1", "第三段音樂資料"));
+        var sources = AiOverviewService.selectSources(rows);
+        assertEquals(List.of("A", "D"), sources.stream().map(Source::title).toList());
+        assertTrue(sources.get(1).url().endsWith("?track=1"));
+    }
+    @Test void duplicateItemsAndUnsupportedHeadingsAreNotDisplayed() {
+        var item = Map.of("text", "這是一份音樂錄音資料。", "sourceIds", List.of(1));
+        var result = new AiOverviewService(ON, (q,s) -> Map.of("sections", List.of(
+                Map.of("heading", "Unsupported 2050", "items", List.of(item, item)),
+                Map.of("heading", "Another", "items", List.of(item))))) .summarize("music", INPUT);
+        assertEquals(Status.SUCCESS, result.status());
+        assertEquals(1, result.sections().size());
+        assertEquals("重點摘要", result.sections().get(0).heading());
+        assertEquals(1, result.sections().get(0).items().size());
     }
 }

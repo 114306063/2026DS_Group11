@@ -10,7 +10,7 @@ import com.example.moogle.ai.AiOverviewModels.*;
 public final class AiOverviewService {
     private static final int MAX_SOURCES = 3;
     private static final int MAX_INPUT_RESULTS = 5;
-    private static final int DESCRIPTION_LIMIT = 300;
+    private static final int DESCRIPTION_LIMIT = 360;
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])");
     private static final int CACHE_LIMIT = 32;
     private static final long CACHE_TTL = TimeUnit.MINUTES.toNanos(10);
@@ -95,33 +95,49 @@ public final class AiOverviewService {
 
     static List<Source> selectSources(List<SearchInput> results) {
         if (results == null) return List.of();
-        var sources = new ArrayList<Source>();
-        var lowerPriority = new ArrayList<Source>();
-        var seen = new HashSet<String>();
-        // Inspect only the first five ranked positions; never re-rank or re-search.
+        var selected = new ArrayList<Source>();
+        var seenUrls = new HashSet<String>();
+        var seenHosts = new HashSet<String>();
+        var seenEvidence = new HashSet<String>();
+        // Preserve result order, but exclude clearly unsuitable sources for AI only.
         for (int i = 0; i < Math.min(MAX_INPUT_RESULTS, results.size()); i++) {
             SearchInput row = results.get(i);
             if (row == null) continue;
             String url = safeUrl(row.url());
             String title = clean(row.title(), 100);
             String description = evidenceText(row.description());
-            if (url == null || title.isBlank() || description.isBlank() || !seen.add(url)) continue;
-            // Simple priority heuristic, not a guarantee of factual authority.
-            String host = URI.create(url).getHost().toLowerCase(Locale.ROOT);
+            if (url == null || title.isBlank() || description.isBlank()) continue;
+            URI uri = URI.create(url);
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
             String label = title.toLowerCase(Locale.ROOT);
-            boolean low = host.equals("douyin.com") || host.endsWith(".douyin.com")
-                    || host.equals("tiktok.com") || host.endsWith(".tiktok.com")
-                    || label.matches(".*(第.{0,6}次作業|homework|assignment).*" )
-                    || label.matches("(?i)^(kugou[0-9]*|酷狗音樂|酷狗音乐|首頁|首页|home)$");
-            (low ? lowerPriority : sources).add(new Source(0, title, url, description));
-        }
-        sources.addAll(lowerPriority);
-        var selected = new ArrayList<Source>();
-        for (Source source : sources) {
+            if (lowQuality(host, label)) continue;
+            // Keep query parameters; ignore fragments only for citation deduplication.
+            String urlKey = url.split("#", 2)[0];
+            String hostKey = host.replaceFirst("^www\\.", "");
+            if (hostKey.endsWith(".wikipedia.org")) hostKey = "wikipedia.org";
+            String evidenceKey = fingerprint(description);
+            if (evidenceKey.isEmpty() || seenUrls.contains(urlKey) || seenHosts.contains(hostKey)
+                    || seenEvidence.contains(evidenceKey)) continue;
+            seenUrls.add(urlKey);
+            seenHosts.add(hostKey);
+            seenEvidence.add(evidenceKey);
+            selected.add(new Source(selected.size() + 1, title, url, description));
             if (selected.size() == MAX_SOURCES) break;
-            selected.add(new Source(selected.size() + 1, source.title(), source.url(), source.description()));
         }
         return List.copyOf(selected);
+    }
+
+    private static boolean lowQuality(String host, String title) {
+        return host.equals("douyin.com") || host.endsWith(".douyin.com")
+                || host.equals("tiktok.com") || host.endsWith(".tiktok.com")
+                || title.matches(".*(第.{0,8}次作[業业]|[课課]堂[練练][習习]|[课課]程作[業业]|(?:homework|assignment)\\s*#?\\d+).*")
+                || title.matches("^(作[業业]|課堂作業|课程作业)$")
+                || title.matches("(?i)^(kugou[0-9]*|酷狗音樂|酷狗音乐|首頁|首页|home)$");
+    }
+
+    private static String fingerprint(String text) {
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     // Prefer a complete sentence boundary when it retains enough evidence.
@@ -166,11 +182,52 @@ public final class AiOverviewService {
         return size > limit ? value.substring(0, value.offsetByCodePoints(0, limit)) : value;
     }
 
+    // Narrow display-only normalization, not a full Simplified/Traditional converter.
+    // Avoid global conversion of ambiguous characters such as 后, 干, 台 and 发.
+    static String traditional(String text) {
+        String value = text;
+        String[][] phrases = {{"发行", "發行"}, {"发布", "發布"}, {"发表", "發表"},
+                {"发展", "發展"}, {"发现", "發現"}, {"发售", "發售"}, {"发起", "發起"}, {"发声", "發聲"}, {"出道后", "出道後"},
+                {"之后", "之後"}, {"后来", "後來"}, {"专辑", "專輯"},
+                {"音乐", "音樂"}, {"作词", "作詞"}, {"制作人", "製作人"},
+                {"制作", "製作"}, {"台湾", "臺灣"}, {"信息", "資訊"}};
+        for (String[] pair : phrases) value = value.replace(pair[0], pair[1]);
+        String simplified = "乐词艺专辑录创奖获荣誉国湾东门风华语说写读听见观众经纪团员实剧演";
+        String traditional = "樂詞藝專輯錄創獎獲榮譽國灣東門風華語說寫讀聽見觀眾經紀團員實劇演";
+        // '发' is ambiguous (發/髮); only phrase rules above convert it.
+        var out = new StringBuilder(value.length());
+        for (char ch : value.toCharArray()) {
+            int index = simplified.indexOf(ch);
+            out.append(index < 0 ? ch : traditional.charAt(index));
+        }
+        return out.toString().replace("职业", "職業").replace("职", "職")
+                .replace("业", "業").replace("张", "張").replace("导", "導")
+                .replace("编", "編").replace("为", "為").replace("出生于", "出生於")
+                .replace("發行于", "發行於").replace("成立于", "成立於")
+                .replace("位于", "位於").replace("發布于", "發布於")
+                .replace("这", "這").replace("个", "個").replace("与", "與")
+                .replace("时", "時").replace("间", "間").replace("让", "讓")
+                .replace("还", "還").replace("对", "對").replace("从", "從")
+                .replace("学", "學").replace("习", "習").replace("体", "體")
+                .replace("类", "類").replace("节", "節").replace("较", "較")
+                .replace("认", "認").replace("识", "識").replace("历", "歷")
+                .replace("传", "傳").replace("统", "統").replace("成为", "成為");
+    }
+
+    private static boolean chineseProse(String text) {
+        long han = text.codePoints().filter(cp -> Character.UnicodeScript.of(cp)
+                == Character.UnicodeScript.HAN).count();
+        long letters = text.codePoints().filter(Character::isLetter).count();
+        // Allow Latin artist/song names, reject English-only or token Chinese fragments.
+        return han >= 6 && han * 5 >= letters && !text.contains("发");
+    }
+
     static Overview validate(Map<?, ?> raw, List<Source> sources) {
         if (raw == null || !(raw.get("sections") instanceof List<?> sections)
                 || sections.isEmpty() || sections.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
         var validated = new ArrayList<Section>();
         var used = new LinkedHashSet<Integer>();
+        var seenItems = new HashSet<String>();
         for (Object entry : sections) {
             if (!(entry instanceof Map<?, ?> section)
                     || !(section.get("heading") instanceof String heading)
@@ -184,7 +241,7 @@ public final class AiOverviewService {
                         || !(item.get("text") instanceof String content)
                         || !(item.get("sourceIds") instanceof List<?> ids)
                         || ids.isEmpty() || ids.size() > MAX_SOURCES) return Overview.empty(Status.INVALID_RESPONSE);
-                content = clean(content, 500);
+                content = traditional(clean(content, 500));
                 if (content.isBlank()) return Overview.empty(Status.INVALID_RESPONSE);
                 var citations = new LinkedHashSet<Integer>();
                 for (Object id : ids) {
@@ -195,11 +252,12 @@ public final class AiOverviewService {
                     citations.add((int) value);
                 }
                 if (citations.size() > 2) return Overview.empty(Status.INVALID_RESPONSE);
-                if (!yearsSupported(content, citations, sources)) continue;
+                if (!yearsSupported(content, citations, sources) || !chineseProse(content)
+                        || !seenItems.add(fingerprint(content))) continue;
                 used.addAll(citations);
                 cleanItems.add(new Item(content, List.copyOf(citations)));
             }
-            if (!cleanItems.isEmpty()) validated.add(new Section(heading, cleanItems));
+            if (!cleanItems.isEmpty()) validated.add(new Section(validated.isEmpty() ? "重點摘要" : "延伸資訊", cleanItems));
         }
         if (validated.isEmpty()) return Overview.empty(Status.INVALID_RESPONSE);
         return new Overview(Status.SUCCESS, validated,

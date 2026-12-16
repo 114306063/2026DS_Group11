@@ -10,7 +10,7 @@ class AiOverviewControllerTest {
     private AiOverviewController controller(boolean enabled) {
         var settings = new AiOverviewSettings(enabled, "fixture", Duration.ofSeconds(2));
         var service = new AiOverviewService(settings, (q, sources) -> Map.of("sections", List.of(
-                Map.of("heading", "Music", "items", List.of(Map.of("text", "Evidence", "sourceIds", List.of(1)))))));
+                Map.of("heading", "Music", "items", List.of(Map.of("text", "這是一份音樂相關資料。", "sourceIds", List.of(1)))))));
         return new AiOverviewController(service, enabled);
     }
     private AiOverviewController.Request request() {
