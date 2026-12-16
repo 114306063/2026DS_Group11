@@ -23,11 +23,17 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Function;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 
 public class Ranker {
 
-    private static final String SCORING_VERSION = "CONTRACT_V12";
+    private static final Logger LOG = LoggerFactory.getLogger(Ranker.class);
+    // Increment the revision when the contract scoring semantics change.
+    private static final String SCORING_VERSION = RelevancePrototype.Policy.CONTRACT_V12.name()
+            + "-r1-summary-" + RankingV12.SUMMARY_DISCOUNT;
 
     private static final Comparator<SearchResult> RESULT_ORDER = Comparator
             .comparing(SearchResult::scored).reversed()
@@ -96,6 +102,10 @@ public class Ranker {
         }
     }
 
+    public List<RankedSearchResult> rankV12(String originalQuery, long deadlineNanos) {
+        return rankV12(keywords.planQuery(originalQuery), deadlineNanos).results();
+    }
+
     private RankedSearchCoordinator.Outcome rankV12(QueryPlan plan, long deadlineNanos) {
         var rankingKeywords = keywords.getRankingKeywords(plan.originalQuery());
         var legacyKeywords = keywords.getKeywords(plan.originalQuery());
@@ -110,6 +120,7 @@ public class Ranker {
             Function<SearchCandidate, Optional<PageRelevance>> scoreSummary) {
         List<SearchCandidate> candidates;
         try {
+            LOG.atInfo().addKeyValue("workId", MDC.get("rankedWorkId")).log("ranked_tavily_call");
             candidates = search.searchCandidates(plan.searchQuery(), deadlineNanos);
         } catch (RuntimeException exception) {
             throw new UpstreamFailure(exception);

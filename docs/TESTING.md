@@ -260,3 +260,10 @@ v1.2 離線路徑由 `QueryPlan.searchQuery` 呼叫 Tavily，與批次爬取共�
 | Simple Wikipedia | 成功 | 三筆子頁 robots 拒絕。 |
 
 快取與相同查詢合併接到 v1.2 HTTP。使用既有 100 筆 LRU、成功後 600 秒 TTL、排序及評分版本鍵。爬取期限耗盡或容量拒絕時仍回傳可用結果，該結果無快取。HTTP 成功送出後各計一次歷史。原型與快取測試使用固定回應。上述真人耗時來自快取接線前的服務，快取命中延遲需以新版服務驗收。
+
+### 快取與請求合併補充驗收
+
+- MockMvc 同時送出同一查詢 3 筆與另一查詢 5 筆。用可控制的上游和六筆 JOIN 事件確認加入既有工作。各查詢只有一次上游呼叫，回應彼此獨立，歷史分別計 3 次與 5 次。
+- HTTP 測試涵蓋依序命中、逾時後重試、空結果、部分結果、期限或容量限制時不快取。固定時鐘測試涵蓋 TTL 與版本隔離，訂閱者取消及共享工作完成由協調器測試涵蓋。
+- 正式接線以容器共用 Ranker 內的 Coordinator 處理 v1.2，排名版本和 CONTRACT_V12 修訂版加摘要折扣參與快取鍵。同步請求由現有 servlet 工作執行緒執行，爬蟲仍用 A 的池。瀏覽器中止 fetch 時，容器可能直到寫回回應才知道連線已關閉。可觀察的寫出錯誤不計歷史，共用工作仍可服務其他等待者。
+- 用 ranked_cache_miss、ranked_inflight_join、ranked_tavily_call、ranked_cache_store、ranked_cache_skip、ranked_work_finished 及 workId 關聯共用工作。ranked_cache_hit 表示已使用快取。事件保留工作耗時及拒絕旗標，省略原始查詢和金鑰。
