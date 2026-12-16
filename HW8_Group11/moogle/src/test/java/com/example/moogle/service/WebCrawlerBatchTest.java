@@ -293,12 +293,44 @@ class WebCrawlerBatchTest {
         }
     }
 
+    private static void awaitRoots(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(3, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            fail(e);
+        }
+    }
+
+    @Test
+    void fourthRootCanStartWhileFirstRootIsStillWaiting() {
+        var fourth = new CountDownLatch(1);
+        var crawler = new WebCrawler((uri, limit) -> {
+            if (uri.getPath().equals("/robots.txt")) return reply(404, "text/plain", "");
+            if (uri.getHost().equals("site1.example")) awaitRoots(fourth);
+            if (uri.getHost().equals("site4.example")) fourth.countDown();
+            return reply(200, "text/html", "Music");
+        }, System::nanoTime);
+
+        var batch = crawler.crawlCandidates(candidates(4), deadline());
+        assertEquals(4, batch.results().size());
+        for (var result : batch.results()) {
+            assertNotNull(result.root());
+            assertFalse(result.partial());
+        }
+    }
+
     @Test
     void lateRootTimeoutOnlyMarksSitesWithUnfinishedWorkPartial() {
+        var lastRoots = new CountDownLatch(3);
         var clock = new AtomicLong();
         var crawler = new WebCrawler((uri, limit) -> {
-            // The fourth root starts after the first three have finished.
-            if (uri.getHost().equals("site4.example")) clock.set(limit);
+            // Occupy all slots before expiring the clock so roots 1–3 have finished.
+            if (uri.getHost().matches("site[456].example")) {
+                lastRoots.countDown();
+                awaitRoots(lastRoots);
+                clock.set(limit);
+            }
             if (uri.getPath().equals("/robots.txt")) return reply(404, "text/plain", "");
             String body = switch (uri.getHost()) {
                 case "site2.example" -> "<a href='/'>self</a><a href='https://other.example/'>external</a>";
@@ -308,15 +340,15 @@ class WebCrawlerBatchTest {
             return reply(200, "text/html", body);
         }, clock::get);
 
-        var batch = crawler.crawlCandidates(candidates(4), TimeUnit.SECONDS.toNanos(30));
+        var batch = crawler.crawlCandidates(candidates(6), TimeUnit.SECONDS.toNanos(30));
 
         assertTrue(batch.deadlineExceeded());
         assertFalse(batch.capacityRejected());
         var results = batch.results();
-        assertEquals(List.of(false, false, true, true),
+        assertEquals(List.of(false, false, true, true, true, true),
                 results.stream().map(CrawlResult::partial).toList());
         for (int i = 0; i < 3; i++) assertNotNull(results.get(i).root());
-        assertNull(results.get(3).root());
+        for (int i = 3; i < 6; i++) assertNull(results.get(i).root());
     }
 
     @Test
