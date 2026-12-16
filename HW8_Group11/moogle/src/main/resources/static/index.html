@@ -495,7 +495,7 @@
       const popular = distinctTerms(history, previewV12 ? 2 : 8, budget);
       const suffixes = distinctTerms(related, 8, budget);
       if (previewV12) {
-        appendSuggestionGroup(suggestionsBox, '你可能還想搜', [...popular, ...suffixes]);
+        appendSuggestionGroup(suggestionsBox, '你可能還想搜...', [...popular, ...suffixes]);
       } else {
         appendSuggestionGroup(suggestionsBox, '近期熱門搜尋', popular);
         appendSuggestionGroup(suggestionsBox, '相關搜尋', suffixes);
