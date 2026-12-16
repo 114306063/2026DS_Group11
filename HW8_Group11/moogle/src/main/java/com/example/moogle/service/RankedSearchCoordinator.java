@@ -4,6 +4,9 @@ import com.example.moogle.SearchSettings;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.QueryPlan;
 import com.example.moogle.model.RankedSearchResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 import java.time.Duration;
 import java.util.Collections;
@@ -11,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,6 +22,7 @@ import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 
 final class RankedSearchCoordinator {
+    private static final Logger LOG = LoggerFactory.getLogger(RankedSearchCoordinator.class);
 
     private final RankedSearchCache cache;
     private final SearchHistoryService history;
@@ -45,14 +50,18 @@ final class RankedSearchCoordinator {
         synchronized (inFlight) {
             var cached = cache.get(key);
             if (cached.isPresent()) {
+                LOG.info("ranked_cache_hit");
                 subscriber.response.complete(cached.get());
                 return subscriber;
             }
             work = inFlight.get(key);
             leader = work == null;
             if (leader) {
-                work = new Work(nanoTime.getAsLong() + deadlineNanos, new CompletableFuture<>());
+                long startedAt = nanoTime.getAsLong();
+                work = new Work(UUID.randomUUID(), startedAt, startedAt + deadlineNanos, new CompletableFuture<>());
                 inFlight.put(key, work);
+            } else {
+                LOG.atInfo().addKeyValue("workId", work.id()).log("ranked_inflight_join");
             }
         }
 
@@ -64,13 +73,14 @@ final class RankedSearchCoordinator {
             }
         });
         if (leader) {
+            LOG.atInfo().addKeyValue("workId", work.id()).log("ranked_cache_miss");
             start(key, work, startWork);
         }
         return subscriber;
     }
 
     private void start(RankedSearchCache.Key key, Work work, LongFunction<CompletionStage<Outcome>> startWork) {
-        try {
+        try (var ignored = MDC.putCloseable("rankedWorkId", work.id().toString())) {
             startWork.apply(work.deadline()).whenComplete((outcome, failure) -> finish(key, work, outcome, failure));
         } catch (RuntimeException | Error failure) {
             finish(key, work, null, failure);
@@ -84,7 +94,17 @@ final class RankedSearchCoordinator {
             }
             try {
                 if (failure == null) {
-                    cache.store(key, 200, false, outcome.crawlBatch(), outcome.results());
+                    boolean deadline = outcome.crawlBatch().deadlineExceeded()
+                            || nanoTime.getAsLong() - work.deadline() >= 0;
+                    boolean capacity = outcome.crawlBatch().capacityRejected();
+                    if (deadline || capacity) {
+                        LOG.atInfo().addKeyValue("workId", work.id())
+                                .addKeyValue("deadline", deadline).addKeyValue("capacity", capacity)
+                                .log("ranked_cache_skip");
+                    } else {
+                        cache.store(key, 200, false, outcome.crawlBatch(), outcome.results());
+                        LOG.atInfo().addKeyValue("workId", work.id()).log("ranked_cache_store");
+                    }
                 }
             } catch (RuntimeException cacheFailure) {
                 failure = cacheFailure;
@@ -93,6 +113,9 @@ final class RankedSearchCoordinator {
             }
         }
 
+        LOG.atInfo().addKeyValue("workId", work.id()).addKeyValue("success", failure == null)
+                .addKeyValue("elapsedMs", Duration.ofNanos(nanoTime.getAsLong() - work.startedAt()).toMillis())
+                .log("ranked_work_finished");
         if (failure == null) {
             work.response().complete(outcome.results());
         } else {
@@ -108,7 +131,7 @@ final class RankedSearchCoordinator {
         }
     }
 
-    private record Work(long deadline, CompletableFuture<List<RankedSearchResult>> response) {}
+    private record Work(UUID id, long startedAt, long deadline, CompletableFuture<List<RankedSearchResult>> response) {}
 
     final class Subscription {
         private final String originalQuery;

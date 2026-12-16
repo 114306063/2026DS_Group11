@@ -1,5 +1,6 @@
 package com.example.moogle.service;
 
+import com.example.moogle.SearchSettings;
 import com.example.moogle.model.CrawlBatch;
 import com.example.moogle.model.CrawlResult;
 import com.example.moogle.model.Keyword;
@@ -33,7 +34,9 @@ class RankerTest {
     private final WebCrawler crawler = mock(WebCrawler.class);
     private final TagService tagService = mock(TagService.class);
     private final SiteRanker siteRanker = mock(SiteRanker.class);
-    private final Ranker ranker = new Ranker(search, keywords, crawler, siteRanker, tagService);
+    private final Ranker ranker = new Ranker(search, keywords, crawler, siteRanker, tagService,
+            new SearchSettings(30000, new SearchSettings.Crawl(3, 8, 32), new SearchSettings.Cache(100, 600)),
+            new SearchHistoryService());
 
     @Test
     void ranksV12WithExpandedQueryAndPreservesTheCrawlBatchForCachePolicy() {
