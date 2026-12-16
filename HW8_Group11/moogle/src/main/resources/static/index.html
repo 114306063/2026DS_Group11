@@ -476,7 +476,7 @@
       const terms = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (!Array.isArray(terms) || terms.length > 8
           || !terms.every(term => typeof term === 'string' && term.trim())) return;
-      appendSuggestionGroup(dynamicKeywordsBox, '從高排名網站推導的相關關鍵字', distinctTerms(terms, 6, budget));
+      appendSuggestionGroup(dynamicKeywordsBox, '相關關鍵字', distinctTerms(terms, 6, budget));
       dynamicKeywordsBox.hidden = !dynamicKeywordsBox.childElementCount;
     } catch {
       // A missing or invalid optional header must not affect the results.
@@ -492,9 +492,14 @@
       if (signal.aborted || request !== latestRequest || !data) return;
       const history = Array.isArray(data.history) ? data.history.filter(term => typeof term === 'string') : [];
       const related = Array.isArray(data.related) ? data.related.filter(term => typeof term === 'string') : [];
-      appendSuggestionGroup(suggestionsBox, '近期熱門搜尋', distinctTerms(history, previewV12 ? 2 : 8, budget));
-      appendSuggestionGroup(suggestionsBox, previewV12 ? '你可能也想搜...' : '相關搜尋',
-        distinctTerms(related, 8, budget));
+      const popular = distinctTerms(history, previewV12 ? 2 : 8, budget);
+      const suffixes = distinctTerms(related, 8, budget);
+      if (previewV12) {
+        appendSuggestionGroup(suggestionsBox, '你可能還想搜', [...popular, ...suffixes]);
+      } else {
+        appendSuggestionGroup(suggestionsBox, '近期熱門搜尋', popular);
+        appendSuggestionGroup(suggestionsBox, '相關搜尋', suffixes);
+      }
     } catch {
       // Suggestions may be unavailable while the ranked results are still usable.
     }
