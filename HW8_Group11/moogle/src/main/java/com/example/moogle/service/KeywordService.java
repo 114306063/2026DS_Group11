@@ -16,12 +16,102 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import com.example.moogle.model.QueryPlan;
+import com.example.moogle.model.RankingKeywords;
+import java.util.LinkedHashSet;
 
 @Service
 public class KeywordService {
     private static final String RESOURCE = "/data/music_keywords.csv";
     private static final String HEADER = "keyword,category,weight";
     private static final int CORE_WEIGHT = 5;
+    private static final int MAX_EXPANDED_QUERY_LENGTH = 200;
+
+// Version 1: conservative, deterministic expansion rules.
+private static final Map<String, String> QUERY_EXPANSIONS =
+        Map.ofEntries(
+                Map.entry("queen", "music band"),
+                Map.entry("lemon", "song music"),
+                Map.entry("五月天", "樂團 歌曲"),
+                Map.entry("mayday", "music band"),
+                Map.entry("the beatles", "music band"),
+                Map.entry("beatles", "music band"),
+                Map.entry("oasis", "music band"),
+                Map.entry("blur", "music band"),
+                Map.entry("journey", "music band"),
+                Map.entry("eagles", "music band"),
+                Map.entry("coldplay", "music band"),
+                Map.entry("rainbow", "music band")
+        );
+// Artist alias rules, version 1.
+// Used only for upstream query expansion.
+private static final Map<String, String> ARTIST_ALIASES =
+        Map.ofEntries(
+                Map.entry("周杰倫", "Jay Chou 音樂"),
+                Map.entry("周杰伦", "周杰倫 Jay Chou 音樂"),
+                Map.entry("jay chou", "周杰倫 music"),
+
+                Map.entry("少女時代", "SNSD 音樂"),
+                Map.entry("少女时代", "少女時代 SNSD 音樂"),
+                Map.entry("snsd", "Girls' Generation music"),
+                Map.entry("girls' generation", "SNSD music"),
+                Map.entry("소녀시대", "SNSD music"),
+
+                Map.entry("bts", "防彈少年團 music"),
+                Map.entry("防彈少年團", "BTS 音樂"),
+                Map.entry("防弹少年团", "防彈少年團 BTS 音樂"),
+                Map.entry("방탄소년단", "BTS music"),
+
+                Map.entry("blackpink", "블랙핑크 music"),
+                Map.entry("블랙핑크", "BLACKPINK music"),
+
+                Map.entry("宇多田光", "Hikaru Utada 音樂"),
+                Map.entry("宇多田ヒカル", "Hikaru Utada music"),
+                Map.entry("hikaru utada", "宇多田ヒカル music"),
+
+                Map.entry("林俊傑", "JJ Lin 音樂"),
+                Map.entry("林俊杰", "林俊傑 JJ Lin 音樂"),
+                Map.entry("jj lin", "林俊傑 music"),
+
+                Map.entry("鄧紫棋", "G.E.M. 音樂"),
+                Map.entry("邓紫棋", "鄧紫棋 G.E.M. 音樂"),
+                Map.entry("g.e.m.", "鄧紫棋 music")
+        );
+
+private static final Pattern ENGLISH_MUSIC_INTENT =
+        Pattern.compile(
+                "(?<![a-z0-9_])"
+                + "(music|bands?|songs?|lyrics|albums?|"
+                + "singers?|artists?|concerts?|mv|"
+                + "guitar|soundtrack|discography)"
+                + "(?![a-z0-9_])"
+        );
+
+private static final List<String> OTHER_MUSIC_INTENTS =
+        List.of(
+                "音樂", "音乐", "樂團", "乐团",
+                "樂隊", "乐队", "歌詞", "歌词",
+                "歌曲", "專輯", "专辑",
+                "演唱會", "演唱会", "歌手",
+                "吉他譜", "吉他谱",
+                "音楽", "歌詞", "楽曲",
+                "음악", "노래", "가사", "앨범"
+        );
+
+// Stop-word rules, version 1.
+private static final Set<String> STOP_WORDS =
+        Set.of(
+                "a", "an", "the",
+                "of", "by", "for", "to", "in",
+                "on", "at", "with", "from",
+                "and", "or",
+                "what", "which", "who",
+                "when", "where", "how",
+                "is", "are", "was", "were",
+                "do", "does", "did",
+                "best",
+                "的", "了", "嗎", "吗", "呢"
+        );
     private static final Pattern WHITESPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
     private static final Set<String> CATEGORIES = Set.of(
             "music_specific", "music_general", "music_context", "music_platform",
@@ -54,6 +144,99 @@ public class KeywordService {
         }
         return List.copyOf(keywords.values());
     }
+
+    public QueryPlan planQuery(String originalQuery) {
+    String normalizedQuery = requireQuery(originalQuery);
+
+    if (hasMusicIntent(normalizedQuery)) {
+        return new QueryPlan(originalQuery, originalQuery);
+    }
+
+   String suffix = QUERY_EXPANSIONS.get(normalizedQuery);
+
+if (suffix == null) {
+    suffix = ARTIST_ALIASES.get(normalizedQuery);
+}
+
+    if (suffix == null) {
+        return new QueryPlan(originalQuery, originalQuery);
+    }
+
+    String expandedQuery = originalQuery + " " + suffix;
+
+    if (expandedQuery.codePointCount(
+            0, expandedQuery.length())
+            > MAX_EXPANDED_QUERY_LENGTH) {
+        return new QueryPlan(originalQuery, originalQuery);
+    }
+
+    return new QueryPlan(originalQuery, expandedQuery);
+}
+
+private static boolean hasMusicIntent(String normalizedQuery) {
+    if (ENGLISH_MUSIC_INTENT.matcher(normalizedQuery).find()) {
+        return true;
+    }
+
+    return OTHER_MUSIC_INTENTS.stream()
+            .anyMatch(normalizedQuery::contains);
+}
+
+private static String requireQuery(String query) {
+    String normalizedQuery =
+            normalize(query == null ? "" : query);
+
+    if (normalizedQuery.isEmpty()) {
+        throw new IllegalArgumentException(
+                "Query must not be blank");
+    }
+
+    return normalizedQuery;
+}
+    public RankingKeywords getRankingKeywords(
+        String originalQuery) {
+
+    String normalizedQuery = requireQuery(originalQuery);
+
+    String[] words = normalizedQuery.split(" ");
+
+    Set<String> queryTokens = new LinkedHashSet<>();
+
+    for (String word : words) {
+        if (!STOP_WORDS.contains(word)) {
+            queryTokens.add(word);
+        }
+    }
+
+    List<String> queryPhrases;
+
+    if (queryTokens.isEmpty()) {
+        // Fallback: never lose the entire query signal.
+        queryTokens.add(normalizedQuery);
+        queryPhrases = List.of();
+    } else if (words.length > 1) {
+        // Keep complete names such as "The Beatles".
+        queryPhrases = List.of(normalizedQuery);
+    } else {
+        queryPhrases = List.of();
+    }
+
+    Map<String, Keyword> musicTerms = loadKeywords();
+
+    // Avoid counting the same normalized term
+    // in both query relevance and music relevance.
+    musicTerms.remove(normalizedQuery);
+
+    for (String token : queryTokens) {
+        musicTerms.remove(token);
+    }
+
+    return new RankingKeywords(
+            queryPhrases,
+            List.copyOf(queryTokens),
+            List.copyOf(musicTerms.values())
+    );
+}
 
     private Map<String, Keyword> loadKeywords() {
         InputStream stream = resource.get();
