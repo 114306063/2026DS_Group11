@@ -22,7 +22,7 @@ public final class RelatedKeywordService {
     private static final Pattern NAME = Pattern.compile("(?<![\\p{L}])(?:[\\p{Lu}][\\p{IsLatin}'’-]+)(?: +(?:[\\p{Lu}][\\p{IsLatin}'’-]+)){1,3}(?![\\p{L}])");
     private static final Pattern EAST = Pattern.compile("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}]+");
     private static final Pattern QUOTED = Pattern.compile("[《〈「『“\"]([^》〉」』”\"\\r\\n]{2,60})[》〉」』”\"]");
-    private static final Set<String> STOP = Set.copyOf(Arrays.asList(("a an the of by for to in on at with from and or as is are was were be been being it its this that these those their they he she his her you your we our i my who what which when where how do does did has have had will would can could may about into over after before more most also first one two all new other not no than then there here up out music musical song songs band bands album albums artist artists singer singers lyrics official website page content read search results home menu login sign click subscribe privacy copyright loading information guide introduction profile history biography wikipedia facebook youtube instagram english video videos online http https www com org net pdf download free news best top list 的 了 在 是 和 與 与 及 有 為 为 將 将 這 这 那 個 个 也 都 不 等 以及 相關 相关 音樂 音乐 歌曲 樂團 乐团 歌手 專輯 专辑 歌詞 歌词 網站 网站 首頁 首页 內容 内容 搜尋 搜索 介紹 介绍 入門 入门 資料 资料 維基百科 百度百科 音楽 楽曲 歌詞 について する した です ます こと もの から まで ある いる など 음악 노래 가사 앨범").split(" ")));
+    private static final Set<String> STOP = Set.copyOf(Arrays.asList(("a an the of by for to in on at with from and or as is are was were be been being it its this that these those their they he she his her you your we our i my who what which when where how do does did has have had will would can could may about into over after before more most also first one two all new other not no than then there here up out music musical song songs band bands album albums artist artists singer singers lyrics official website page content read search results home menu login sign click subscribe privacy copyright cite citation citations note reference references bibliography retrieved archived loading information guide introduction profile history biography wikipedia facebook youtube instagram english video videos online http https www com org net pdf download free news best top list 的 了 在 是 和 與 与 及 有 為 为 將 将 這 这 那 個 个 也 都 不 等 以及 相關 相关 音樂 音乐 歌曲 樂團 乐团 歌手 專輯 专辑 歌詞 歌词 網站 网站 首頁 首页 內容 内容 搜尋 搜索 介紹 介绍 入門 入门 資料 资料 維基百科 百度百科 音楽 楽曲 歌詞 について する した です ます こと もの から まで ある いる など 음악 노래 가사 앨범").split(" ")));
 
     /** Input is already sorted by E. No I/O, no re-ranking, no model calls. */
     public List<String> extract(String query, List<RankedSearchResult> ranked) {
@@ -66,7 +66,29 @@ public final class RelatedKeywordService {
                 .thenComparing(Comparator.<Map.Entry<String, Stat>>comparingInt(e -> e.getValue().sites).reversed())
                 .thenComparing(Map.Entry::getKey);
         PriorityQueue<Map.Entry<String, Stat>> heap = new PriorityQueue<>(k, best.reversed());
+        Map<String, Stat> phraseEvidence = new HashMap<>();
         for (var entry : totals.entrySet()) {
+            String key = entry.getKey();
+            if (!key.contains(" ")) continue;
+            for (String word : key.split(" ")) {
+                Stat previous = phraseEvidence.get(word);
+                if (previous == null
+                        || entry.getValue().sites > previous.sites
+                        || (entry.getValue().sites == previous.sites
+                        && entry.getValue().score > previous.score)) {
+                    phraseEvidence.put(word, entry.getValue());
+                }
+            }
+        }
+        for (var entry : totals.entrySet()) {
+            String key = entry.getKey();
+            Stat phrase = phraseEvidence.get(key);
+            Stat term = entry.getValue();
+            if (!key.contains(" ") && phrase != null
+                    && phrase.sites >= term.sites
+                    && phrase.score + 1.5 >= term.score) {
+                continue;
+            }
             if (heap.size() < k) heap.offer(entry);
             else if (best.compare(entry, heap.peek()) < 0) { heap.poll(); heap.offer(entry); }
         }
@@ -128,6 +150,10 @@ public final class RelatedKeywordService {
                 || !key.codePoints().anyMatch(Character::isLetter)) return;
         if (EAST.matcher(key).matches() && (length > 12 || query.contains(key))) return;
         String[] words = key.split(" ");
+        if (words.length > 1
+                && Arrays.stream(words).distinct().count() == 1) {
+            return;
+        }
         if (words.length > 6 || STOP.contains(words[0]) || STOP.contains(words[words.length - 1])) return;
         // Disallow controls, URLs, punctuation-only phrases and embedded markup in the suggestions.
         if (!key.matches("[\\p{L}\\p{M}\\p{N} '’-]+")) return;
