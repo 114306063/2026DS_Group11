@@ -150,6 +150,12 @@
     .summary { -webkit-line-clamp: 2; }
     .subpages li { grid-template-columns: minmax(0, 1fr) minmax(0, 45%); }
   }
+  [hidden] { display: none !important; }
+  .search-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  #resultControls { margin: 12px 0; }
+  #resultControls p { margin: 6px 0; }
+  #resultFilter { max-width: 100%; font: inherit; border: 1px solid #767676; border-radius: 8px; padding: 7px; }
+  .ranking-score { font-weight: 700; }
 </style>
 </head>
 <body>
@@ -173,6 +179,19 @@
   </div>
 
   <div id="status" role="status" aria-live="polite"></div>
+  <div id="waiting" class="search-tools" hidden>
+    <span id="elapsed" aria-hidden="true"></span>
+    <button type="button" id="cancelSearch" class="chip">取消搜尋</button>
+  </div>
+  <button type="button" id="retrySearch" class="chip" hidden>重試</button>
+  <div id="resultControls" hidden>
+    <p id="resultStats" class="host"></p>
+    <p class="host">排名相關度用於排序。原始網站總分來自網站及子頁的評分。</p>
+    <label class="search-tools">篩選結果
+      <select id="resultFilter" aria-controls="results"></select>
+    </label>
+    <p id="filterStatus" class="host" role="status"></p>
+  </div>
   <div id="results"></div>
   <div id="suggestions" class="suggestions"></div>
 </div>
@@ -189,17 +208,61 @@
   let latestRequest = 0;
   let activeSearch;
 
-  function showLoading() {
-    resultsBox.replaceChildren();
-    statusBox.textContent = '搜尋中…';
-    const eq = document.createElement('div');
-    eq.className = 'eq';
-    eq.setAttribute('aria-hidden', 'true');
-    for (let i = 0; i < 4; i++) eq.appendChild(document.createElement('span'));
-    statusBox.appendChild(eq);
-    record.classList.add('spin');
-    resultsBox.setAttribute('aria-busy', 'true');
+  const waiting = document.getElementById('waiting');
+  const elapsed = document.getElementById('elapsed');
+  const retry = document.getElementById('retrySearch');
+  const resultControls = document.getElementById('resultControls');
+  const resultFilter = document.getElementById('resultFilter');
+  const filterStatus = document.getElementById('filterStatus');
+  const queryInput = document.getElementById('query');
+  const filters = [
+    ['全部', () => true],
+    ...['歌詞網站', '串流平台', '音樂百科'].map(tag => [tag, result => (result.tags || []).includes(tag)]),
+    ['正式網頁評分', result => result.rankSource === 'WEB'],
+    ['摘要備援', result => result.rankSource === 'SUMMARY'],
+    ['未評分', result => result.rankSource === 'ORIGINAL']
+  ];
+  const errorMessages = {
+    400: '查詢格式不符，請修改關鍵字後再搜尋。',
+    500: '搜尋服務發生錯誤，請稍後重試。',
+    502: '上游搜尋失敗，請重試或修改關鍵字。',
+    503: '搜尋服務暫時無法使用，請稍後重試。',
+    504: '搜尋逾時，請重試或換個關鍵字。'
+  };
+  let currentResults = [];
+  let retryQuery;
+
+  function renderFilteredResults() {
+    const [, matches] = filters[Number(resultFilter.value)];
+    const cards = currentResults.flatMap((result, index) => matches(result) ? [renderTrack(result, index)] : []);
+    resultsBox.replaceChildren(...cards);
+    filterStatus.textContent = cards.length ? '' : '沒有符合此篩選的結果，可以選擇「全部」。';
   }
+
+  function showResults(results, duration) {
+    if (!previewV12 || !results.length) {
+      resultsBox.replaceChildren(...results.map(renderTrack));
+      return;
+    }
+    currentResults = results;
+    const counts = filters.map(([, matches]) => results.filter(matches).length);
+    resultFilter.replaceChildren(...filters.map(([label], index) => new Option(label + '（' + counts[index] + '）', index)));
+    document.getElementById('resultStats').textContent = results.length + ' 筆 · 正式 ' + counts[4] + ' · 摘要備援 '
+      + counts[5] + ' · 未評分 ' + counts[6] + ' · 耗時 ' + scoreFormat.format(duration / 1000) + ' 秒';
+    resultControls.hidden = false;
+    renderFilteredResults();
+  }
+
+  resultFilter.addEventListener('change', renderFilteredResults);
+  retry.addEventListener('click', () => {
+    queryInput.focus();
+    doSearch(retryQuery);
+  });
+  document.getElementById('cancelSearch').addEventListener('click', () => {
+    activeSearch?.abort();
+    queryInput.focus();
+  });
+
 
   function safeUrl(value) {
     try {
@@ -270,9 +333,12 @@
       const scored = hasScore(result);
       const meta = document.createElement('div');
       meta.className = 'rank-meta';
-      const scoreLabel = scored ? '網站總分 ' + scoreFormat.format(result.siteScore)
-        : result.rankSource === 'SUMMARY' ? '摘要備援' : '未評分';
-      addText(meta, 'host', scoreLabel);
+      if (previewV12 && (result.rankSource === 'WEB' || result.rankSource === 'SUMMARY')) {
+        addText(meta, 'ranking-score', '排名相關度 ' + scoreFormat.format(result.rankScore || 0));
+        addText(meta, 'host', scored ? '原始網站總分 ' + scoreFormat.format(result.siteScore || 0) : '摘要備援');
+      } else {
+        addText(meta, 'host', scored ? '網站總分 ' + scoreFormat.format(result.siteScore) : '未評分');
+      }
       addText(meta, 'host rank-change', '原排名 ' + result.originalRank + ' → 現排名 ' + (index + 1));
       info.appendChild(meta);
       if (scored && result.partial) addText(info, 'host', '部分資料未取得');
@@ -431,38 +497,83 @@
     activeSearch?.abort();
     activeSearch = new AbortController();
     const { signal } = activeSearch;
+    const started = performance.now();
+    currentResults = [];
+    resultControls.hidden = true;
+    retry.hidden = true;
+    waiting.hidden = true;
+    record.classList.remove('spin');
+    statusBox.textContent = '';
+    resultsBox.replaceChildren();
     suggestionsBox.replaceChildren();
-    if (q) showLoading();
+    resultsBox.setAttribute('aria-busy', String(Boolean(q)));
+
+    let ticker;
+    const updateElapsed = () => {
+      elapsed.textContent = '已等待 ' + Math.floor((performance.now() - started) / 1000) + ' 秒';
+    };
+    const reveal = q && setTimeout(() => {
+      if (signal.aborted || request !== latestRequest) return;
+      statusBox.textContent = '搜尋中，正在取得網站資料並計算排名。';
+      if (!ranked) statusBox.textContent = '搜尋中，正在取得搜尋結果。';
+      waiting.hidden = false;
+      record.classList.add('spin');
+      updateElapsed();
+      ticker = setInterval(updateElapsed, 250);
+    }, 180);
+
+    signal.addEventListener('abort', onAbort, { once: true });
     try {
       if (!q) {
-        resultsBox.replaceChildren();
         statusBox.textContent = '請先輸入想找的歌手或歌名。';
         return;
       }
-
       const endpoint = ranked ? '/api/search/ranked' : '/api/search';
       const version = previewV12 ? '&version=1.2' : '';
       const response = await fetch(endpoint + '?q=' + encodeURIComponent(q) + version, { signal });
-      if (!response.ok) throw new Error('搜尋請求失敗');
+      if (signal.aborted || request !== latestRequest) return;
+      if (!response.ok) {
+        statusBox.textContent = errorMessages[response.status] || '搜尋失敗，請稍後重試。';
+        retryQuery = q;
+        retry.hidden = response.status === 400;
+        return;
+      }
       const results = parseResults(await response.json());
       if (signal.aborted || request !== latestRequest) return;
 
       statusBox.textContent = results.length
         ? '找到 ' + results.length + ' 筆關於「' + q + '」的結果'
         : '沒有找到結果，換個歌手、歌名或關鍵字試試。';
-      resultsBox.replaceChildren(...results.map(renderTrack));
+      showResults(results, performance.now() - started);
       if (ranked) void showSuggestions(q, request, signal);
     } catch {
       if (signal.aborted || request !== latestRequest) return;
-      resultsBox.replaceChildren();
-      statusBox.textContent = '搜尋失敗，請稍後再試。';
+      statusBox.textContent = '搜尋失敗，請稍後重試。';
+      retryQuery = q;
+      retry.hidden = false;
     } finally {
+      clearTimeout(reveal);
+      clearInterval(ticker);
+      signal.removeEventListener('abort', onAbort);
       if (request === latestRequest) {
+        waiting.hidden = true;
         record.classList.remove('spin');
         resultsBox.setAttribute('aria-busy', 'false');
       }
     }
+
+    function onAbort() {
+      clearTimeout(reveal);
+      clearInterval(ticker);
+      if (request === latestRequest) {
+        waiting.hidden = true;
+        record.classList.remove('spin');
+        resultsBox.setAttribute('aria-busy', 'false');
+        statusBox.textContent = '已取消搜尋，可以修改關鍵字或重新搜尋。';
+      }
+    }
   }
+
 
   document.getElementById('searchForm').addEventListener('submit', event => {
     event.preventDefault();
