@@ -136,6 +136,49 @@ class KeywordServiceTest {
     }
 
     @Test
+    void expandsExactHomonymsOnlyAndKeepsOriginalQuery() {
+        var subject = new KeywordService();
+        var plan = subject.planQuery("ＢＯＳＴＯＮ");
+        assertEquals("ＢＯＳＴＯＮ", plan.originalQuery());
+        assertEquals("ＢＯＳＴＯＮ rock band", plan.searchQuery());
+        assertEquals("The   National indie rock band",
+                subject.planQuery("The   National").searchQuery());
+        assertEquals("動力火車 演唱組合 歌曲", subject.planQuery("動力火車").searchQuery());
+        assertEquals("动力火车 演唱组合 歌曲", subject.planQuery("动力火车").searchQuery());
+
+        assertEquals("Garbage alternative rock band", subject.planQuery("Garbage").searchQuery());
+        assertEquals("Texas Scottish pop rock band", subject.planQuery("Texas").searchQuery());
+        assertEquals("Yellow Coldplay song", subject.planQuery("Yellow").searchQuery());
+        assertEquals("Numb Linkin Park song", subject.planQuery("Numb").searchQuery());
+        assertEquals("無印良品 光良 品冠 歌曲", subject.planQuery("無印良品").searchQuery());
+        assertEquals("童话 光良 歌曲", subject.planQuery("童话").searchQuery());
+        for (String query : List.of("garbage collection", "Texas weather", "Yellow lyrics", "無印良品 門市")) {
+            assertEquals(query, subject.planQuery(query).searchQuery());
+        }
+
+        for (String query : List.of("Boston tourism", "Chicago weather", "Tool box",
+                "The Police lyrics", "告五人 歌詞", "Apple")) {
+            assertEquals(query, subject.planQuery(query).searchQuery());
+        }
+    }
+
+    @Test
+    void disambiguatesWuBaiAndOtherMandarinMusicQueries() {
+        var subject = new KeywordService();
+        var plan = subject.planQuery("伍佰");
+        assertEquals("伍佰", plan.originalQuery());
+        assertEquals("伍佰 China Blue 歌手", plan.searchQuery());
+        assertEquals("挪威的森林 伍佰 歌曲", subject.planQuery("挪威的森林").searchQuery());
+        assertEquals("唐朝 中國 搖滾樂隊 歌曲", subject.planQuery("唐朝").searchQuery());
+        assertEquals("红孩儿 台湾 演唱组合 歌曲", subject.planQuery("红孩儿").searchQuery());
+
+        for (String query : List.of("五百", "伍佰 歌手", "伍佰(歌手)", "伍佰 演唱會",
+                "挪威的森林 村上春樹", "唐朝 歷史", "黑豹 電影")) {
+            assertEquals(query, subject.planQuery(query).searchQuery());
+        }
+    }
+
+    @Test
     void preservesOriginalQueryAndSpelling() {
         KeywordService subject = new KeywordService();
 
