@@ -163,6 +163,22 @@ class KeywordServiceTest {
     }
 
     @Test
+    void disambiguatesWuBaiAndOtherMandarinMusicQueries() {
+        var subject = new KeywordService();
+        var plan = subject.planQuery("伍佰");
+        assertEquals("伍佰", plan.originalQuery());
+        assertEquals("伍佰 China Blue 歌手", plan.searchQuery());
+        assertEquals("挪威的森林 伍佰 歌曲", subject.planQuery("挪威的森林").searchQuery());
+        assertEquals("唐朝 中國 搖滾樂隊 歌曲", subject.planQuery("唐朝").searchQuery());
+        assertEquals("红孩儿 台湾 演唱组合 歌曲", subject.planQuery("红孩儿").searchQuery());
+
+        for (String query : List.of("五百", "伍佰 歌手", "伍佰(歌手)", "伍佰 演唱會",
+                "挪威的森林 村上春樹", "唐朝 歷史", "黑豹 電影")) {
+            assertEquals(query, subject.planQuery(query).searchQuery());
+        }
+    }
+
+    @Test
     void preservesOriginalQueryAndSpelling() {
         KeywordService subject = new KeywordService();
 

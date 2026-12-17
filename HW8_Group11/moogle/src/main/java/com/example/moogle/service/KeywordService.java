@@ -79,6 +79,16 @@ private static final Map<String, String> QUERY_EXPANSIONS =
                 Map.entry("動力火車", "演唱組合 歌曲"),
                 Map.entry("动力火车", "演唱组合 歌曲"),
                 Map.entry("草東沒有派對", "樂團 歌曲"),
+                Map.entry("伍佰", "China Blue 歌手"),
+                Map.entry("小虎隊", "台灣 演唱組合 歌曲"),
+                Map.entry("小虎队", "台湾 演唱组合 歌曲"),
+                Map.entry("紅孩兒", "台灣 演唱組合 歌曲"),
+                Map.entry("红孩儿", "台湾 演唱组合 歌曲"),
+                Map.entry("黑豹", "中國 搖滾樂隊 歌曲"),
+                Map.entry("唐朝", "中國 搖滾樂隊 歌曲"),
+                Map.entry("零點", "中國 零點樂隊 歌曲"),
+                Map.entry("零点", "中国 零点乐队 歌曲"),
+                Map.entry("挪威的森林", "伍佰 歌曲"),
                 Map.entry("告五人", "樂團 歌曲")
         );
 // Artist alias rules, version 1.
