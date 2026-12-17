@@ -187,7 +187,7 @@
   <div id="aiOverview"></div>
   <div id="results"></div>
   <div id="dynamicKeywords" class="suggestions" hidden></div>
-  <div id="suggestions" class="suggestions"></div>
+  <div id="suggestions" class="suggestions" hidden></div>
   <div id="resultSummary" hidden>
     <p id="resultStats" class="host"></p>
     <p class="host">排名相關度用於排序。原始網站總分來自網站及子頁的評分。</p>
@@ -480,7 +480,7 @@
       const terms = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (!Array.isArray(terms) || terms.length > 8
           || !terms.every(term => typeof term === 'string' && term.trim())) return;
-      appendSuggestionGroup(dynamicKeywordsBox, '相關關鍵字', distinctTerms(terms, 6, budget));
+      appendSuggestionGroup(dynamicKeywordsBox, '相關搜尋', distinctTerms(terms, 6, budget));
       dynamicKeywordsBox.hidden = !dynamicKeywordsBox.childElementCount;
     } catch {
       // A missing or invalid optional header must not affect the results.
@@ -498,12 +498,8 @@
       const related = Array.isArray(data.related) ? data.related.filter(term => typeof term === 'string') : [];
       const popular = distinctTerms(history, previewV12 ? 2 : 8, budget);
       const suffixes = distinctTerms(related, 8, budget);
-      if (previewV12) {
-        appendSuggestionGroup(suggestionsBox, '你可能還想搜...', [...popular, ...suffixes]);
-      } else {
-        appendSuggestionGroup(suggestionsBox, '近期熱門搜尋', popular);
-        appendSuggestionGroup(suggestionsBox, '相關搜尋', suffixes);
-      }
+      appendSuggestionGroup(suggestionsBox, '你可能還想搜...', [...popular, ...suffixes]);
+      suggestionsBox.hidden = !suggestionsBox.childElementCount;
     } catch {
       // Suggestions may be unavailable while the ranked results are still usable.
     }
@@ -524,6 +520,7 @@
     statusBox.textContent = '';
     resultsBox.replaceChildren();
     suggestionsBox.replaceChildren();
+    suggestionsBox.hidden = true;
     dynamicKeywordsBox.replaceChildren();
     dynamicKeywordsBox.hidden = true;
     resultsBox.setAttribute('aria-busy', String(Boolean(q)));
